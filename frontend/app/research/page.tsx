@@ -22,9 +22,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Clock,
-  Globe
+  Globe,
 } from "lucide-react";
-import { Markdown } from "@/components/markdown";
+import { ClaimExpander } from "@/components/claim-expander";
 import { SourceCard } from "@/components/source-card";
 import { ResearchPlan } from "@/components/research-plan";
 import { cn } from "@/lib/utils";
@@ -36,7 +36,41 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+
 import { ArchitecturePlanDisplay } from "@/components/architecture-plan";
+import { ResearchTimeline } from "@/components/research-timeline";
+import { TrustPanel } from "@/components/trust-panel";
+import { ContradictionSection } from "@/components/contradiction-section";
+import { ModeSelector } from "@/components/mode-selector";
+import { PersonalizationFields } from "@/components/personalization-fields";
+import { MetricsPanel } from "@/components/metrics-panel";
+import { ResearchGaps } from "@/components/research-gaps";
+import { ContinuationButtons } from "@/components/continuation-buttons";
+import { PhaseNavigator } from "@/components/phase-navigator";
+import { DeveloperModeToggle } from "@/components/developer-mode-toggle";
+import { MobilePanelsDrawer } from "@/components/mobile-panels-drawer";
+import { ComparisonInput } from "@/components/comparison-input";
+import { ComparisonTable } from "@/components/comparison-table";
+import { ChallengeResultDisplay } from "@/components/challenge-result";
+import { SourceGenome } from "@/components/source-genome";
+import { EvidenceGraph } from "@/components/evidence-graph";
+import { toast } from "sonner";
+import type {
+  Phase,
+  TrustMetrics,
+  Contradiction,
+  OutputMode,
+  AudienceType,
+  ExpertiseLevel,
+  ResearchMetrics,
+  Claim,
+  ResearchGaps as ResearchGapsType,
+  Continuation,
+  SessionSummary,
+  ChallengeResult,
+  ComparisonResult,
+  SourceGenomeData,
+} from "@/types/research";
 
 interface LogEntry {
   timestamp: string;
@@ -119,12 +153,35 @@ function ResearchPageContent() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [result, setResult] = useState<ResearchResult | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [mode, setMode] = useState<"quick" | "deep">("deep");
+  const [outputMode, setOutputMode] = useState<OutputMode>("deep");
+  const [audience, setAudience] = useState<AudienceType>("myself");
+  const [expertiseLevel, setExpertiseLevel] = useState<ExpertiseLevel>("intermediate");
+  const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(false);
+  const [researchMetrics, setResearchMetrics] = useState<ResearchMetrics | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [architecture, setArchitecture] = useState<ArchitecturePlan | null>(null);
   const [architectureLoading, setArchitectureLoading] = useState(false);
   const [architectureError, setArchitectureError] = useState<string | null>(null);
   const [showArchitectureConstraints, setShowArchitectureConstraints] = useState(false);
+  const [phases, setPhases] = useState<Phase[]>([]);
+  const [trustMetrics, setTrustMetrics] = useState<TrustMetrics | null>(null);
+  const [contradictions, setContradictions] = useState<Contradiction[]>([]);
+  const [claims, setClaims] = useState<Claim[]>([]);
+  const [researchGaps, setResearchGaps] = useState<ResearchGapsType | null>(null);
+  const [continuations, setContinuations] = useState<Continuation[]>([]);
+  // Part 4: Comparison Mode
+  const [comparisonMode, setComparisonMode] = useState(false);
+  const [subjectA, setSubjectA] = useState("");
+  const [subjectB, setSubjectB] = useState("");
+  const [comparisonResult, setComparisonResult] = useState<ComparisonResult | null>(null);
+  // Part 4: Claim Challenge
+  const [challengeResult, setChallengeResult] = useState<ChallengeResult | null>(null);
+  const [isChallenging, setIsChallenging] = useState(false);
+  // Part 4: Source Genome
+  const [genomeData, setGenomeData] = useState<SourceGenomeData | null>(null);
+  const [genomeOpen, setGenomeOpen] = useState(false);
+  // Part 4: Evidence Graph
+  const [showEvidenceGraph, setShowEvidenceGraph] = useState(false);
   const [constraints, setConstraints] = useState({
     dau: 10000,
     peak_rps: 100,
@@ -150,6 +207,17 @@ function ResearchPageContent() {
   const reflexionTriggered = Boolean(result?.metadata?.reflexion?.triggered);
   const metricsMode = metrics?.mode || "deep";
   const isQuickMode = metricsMode === "quick";
+
+  // Persist developer mode in localStorage
+  useEffect(() => {
+    const stored = localStorage.getItem("dev_mode");
+    if (stored === "true") setIsDeveloperMode(true);
+  }, []);
+
+  const handleDevModeToggle = (newValue: boolean) => {
+    localStorage.setItem("dev_mode", String(newValue));
+    setIsDeveloperMode(newValue);
+  };
 
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -207,17 +275,22 @@ function ResearchPageContent() {
         if (res.ok) {
           const data = await res.json();
           setLogs(data.logs || []);
+          if (data.phases) setPhases(data.phases);
 
           if (data.status === "completed") {
             setResult(data.result);
             setIsProcessing(false);
-          } else if (data.status === "running" || data.status === "pending") {
-            setIsProcessing(true);
-            setResult(null); // Clear result while processing new query
-            // Result might be partial or null
+            if (data.phases) setPhases(data.phases);
+            if (data.result?.trust_metrics) setTrustMetrics(data.result.trust_metrics);
+            if (data.result?.contradictions) setContradictions(data.result.contradictions);
+            if (data.result?.research_metrics) setResearchMetrics(data.result.research_metrics);
+            if (data.result?.claims) setClaims(data.result.claims);
+            if (data.result?.research_gaps) setResearchGaps(data.result.research_gaps);
+            if (data.result?.continuations) setContinuations(data.result.continuations);
+            if (data.result?.comparison) setComparisonResult(data.result.comparison);
           } else if (data.status === "failed") {
             setIsProcessing(false);
-            setResult(null); // Clear result on failure
+            setResult(null);
           }
           // If loaded from history, query might not be set in UI
           if (data.query) setQuery(data.query);
@@ -249,10 +322,19 @@ function ResearchPageContent() {
           if (res.ok) {
             const data = await res.json();
             setLogs(data.logs || []);
+            if (data.phases) setPhases(data.phases);
 
             if (data.status === "completed") {
               setResult(data.result);
               setIsProcessing(false);
+              if (data.phases) setPhases(data.phases);
+              if (data.result?.trust_metrics) setTrustMetrics(data.result.trust_metrics);
+              if (data.result?.contradictions) setContradictions(data.result.contradictions);
+              if (data.result?.research_metrics) setResearchMetrics(data.result.research_metrics);
+              if (data.result?.claims) setClaims(data.result.claims);
+              if (data.result?.research_gaps) setResearchGaps(data.result.research_gaps);
+              if (data.result?.continuations) setContinuations(data.result.continuations);
+              if (data.result?.comparison) setComparisonResult(data.result.comparison);
               clearInterval(interval);
               fetchHistory(); // Refresh sidebar
             } else if (data.status === "failed") {
@@ -283,14 +365,28 @@ function ResearchPageContent() {
     setIsProcessing(true);
     setLogs([]);
     setResult(null); // Clear previous result immediately
+    setPhases([]);
+    setTrustMetrics(null);
+    setContradictions([]);
+    setResearchMetrics(null);
+    setClaims([]);
+    setResearchGaps(null);
+    setContinuations([]);
+    setChallengeResult(null);
+    setComparisonResult(null);
 
     const res = await fetch(`${API_URL}/api/research`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         query: submittedQuery,
-        mode,
+        output_mode: outputMode,
+        audience,
+        expertise_level: expertiseLevel,
         session_id: sessionId || undefined,
+        comparison_mode: comparisonMode,
+        subject_a: comparisonMode ? subjectA : undefined,
+        subject_b: comparisonMode ? subjectB : undefined,
       }),
     });
 
@@ -310,6 +406,15 @@ function ResearchPageContent() {
     setSessionId(id);
     router.push(`/research?session_id=${id}`);
     setResult(null); // Clear previous result to show loading/logs
+    setPhases([]);
+    setTrustMetrics(null);
+    setContradictions([]);
+    setResearchMetrics(null);
+    setClaims([]);
+    setResearchGaps(null);
+    setContinuations([]);
+    setChallengeResult(null);
+    setComparisonResult(null);
     fetchHistory(); // Refresh history
   };
 
@@ -317,6 +422,85 @@ function ResearchPageContent() {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
+    }
+  };
+
+  // Part 4: Challenge a claim
+  const handleChallengeClaim = async (
+    marker: string,
+    claimText: string,
+    originalDomains: string[],
+    confidence: number
+  ) => {
+    if (!sessionId) return;
+    setIsChallenging(true);
+    setChallengeResult(null);
+    try {
+      const res = await fetch(`${API_URL}/api/research/${sessionId}/challenge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          claim_marker: marker,
+          claim_text: claimText,
+          original_domains: originalDomains,
+          confidence_before: confidence,
+        }),
+      });
+      if (!res.ok) throw new Error("Challenge request failed");
+      const data = await res.json();
+      const challengeData = data as ChallengeResult;
+      setChallengeResult(challengeData);
+
+      // Update the claims array so the inline badge reflects the new confidence
+      if (challengeData.confidence_after != null) {
+        setClaims(prev => prev.map(c => {
+          if (c.citation_marker === marker) {
+            return {
+              ...c,
+              sources: c.sources.map(s => ({
+                ...s,
+                reliability: challengeData.confidence_after,
+              })),
+            };
+          }
+          return c;
+        }));
+
+        // Update trust metrics to reflect the challenge result
+        setTrustMetrics(prev => {
+          if (!prev) return prev;
+          const delta = challengeData.confidence_after - confidence;
+          const newConfidence = Math.max(0, Math.min(1, prev.confidence_score + delta * 0.15));
+          const newVerified = challengeData.verdict === "corroborated"
+            ? Math.min(prev.claims_verified + 1, prev.claims_total)
+            : challengeData.verdict === "refuted"
+              ? Math.max(prev.claims_verified - 1, 0)
+              : prev.claims_verified;
+          return {
+            ...prev,
+            confidence_score: parseFloat(newConfidence.toFixed(3)),
+            claims_verified: newVerified,
+          };
+        });
+      }
+    } catch (err: any) {
+      toast.error("Challenge failed", { description: err.message });
+    } finally {
+      setIsChallenging(false);
+    }
+  };
+
+  // Part 4: View Source Genome
+  const handleViewGenome = async (sourceIndex: number) => {
+    if (!sessionId) return;
+    try {
+      const res = await fetch(`${API_URL}/api/research/${sessionId}/source-genome/${sourceIndex}`);
+      if (!res.ok) throw new Error("Failed to fetch source genome");
+      const data = await res.json();
+      setGenomeData(data as SourceGenomeData);
+      setGenomeOpen(true);
+    } catch (err: any) {
+      toast.error("Source Genome failed", { description: err.message });
     }
   };
 
@@ -426,6 +610,18 @@ function ResearchPageContent() {
             setResult(null);
             setQuery("");
             setLogs([]);
+            setPhases([]);
+            setTrustMetrics(null);
+            setContradictions([]);
+            setResearchMetrics(null);
+            setClaims([]);
+            setResearchGaps(null);
+            setContinuations([]);
+            setChallengeResult(null);
+            setComparisonResult(null);
+            setComparisonMode(false);
+            setSubjectA("");
+            setSubjectB("");
             router.push("/research");
             fetchHistory();
           }}
@@ -488,25 +684,22 @@ function ResearchPageContent() {
                     placeholder="Ask Deep Research to investigate..."
                     className="min-h-[60px] w-full resize-none border-0 bg-transparent text-lg placeholder:text-zinc-600 focus-visible:ring-0 px-4 py-3"
                   />
-                  <div className="flex flex-col gap-2 px-2 py-2 mt-2 md:flex-row md:items-center md:justify-between">
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        variant={mode === "quick" ? "default" : "outline"}
-                        className={cn("rounded-lg", mode === "quick" ? "bg-zinc-100 text-black hover:bg-white" : "border-zinc-800 text-zinc-200")}
-                        onClick={() => setMode("quick")}
-                      >
-                        Quick Research
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={mode === "deep" ? "default" : "outline"}
-                        className={cn("rounded-lg", mode === "deep" ? "bg-zinc-100 text-black hover:bg-white" : "border-zinc-800 text-zinc-200")}
-                        onClick={() => setMode("deep")}
-                      >
-                        Deep Research
-                      </Button>
-                    </div>
+                  <div className="flex flex-col gap-3 px-2 py-2 mt-2">
+                    <ModeSelector selected={outputMode} onChange={setOutputMode} />
+                    <PersonalizationFields
+                      audience={audience}
+                      expertiseLevel={expertiseLevel}
+                      onAudienceChange={setAudience}
+                      onExpertiseLevelChange={setExpertiseLevel}
+                    />
+                    <ComparisonInput
+                      comparisonMode={comparisonMode}
+                      setComparisonMode={setComparisonMode}
+                      subjectA={subjectA}
+                      setSubjectA={setSubjectA}
+                      subjectB={subjectB}
+                      setSubjectB={setSubjectB}
+                    />
                     <div className="flex gap-2 items-center justify-end">
                       <Button size="icon" variant="ghost" className="h-8 w-8 text-zinc-500 hover:text-zinc-300 rounded-lg">
                         <Search className="h-4 w-4" />
@@ -530,44 +723,68 @@ function ResearchPageContent() {
               </div>
             </div>
           ) : (
-            // Results State
-            <div className="max-w-4xl mx-auto p-4 md:p-8 min-h-full pb-20">
-              {/* Active Task / Status area */}
+            // Results State — 3-column layout
+            <div className="max-w-[1600px] mx-auto p-4 md:p-6 min-h-full pb-20">
+              {/* Full-width header */}
+              {result && result.metadata?.output_mode_used && (
+                <p className="text-xs text-zinc-500 mb-2">
+                  This report was generated in <span className="capitalize text-zinc-400">{result.metadata.output_mode_used}</span> mode.
+                </p>
+              )}
               <div className="mb-6">
-                <h2 className="text-2xl font-bold text-zinc-100 mb-6">{query}</h2>
+                <h2 className="text-2xl font-bold text-zinc-100 mb-4">{query}</h2>
+                {(phases.length > 0 || isProcessing) && (
+                  <ResearchTimeline phases={phases} isLive={isProcessing} />
+                )}
+              </div>
 
-                {/* Live Logs & Plan */}
-                <div className="space-y-4">
+              {/* 3-Column Layout */}
+              <div className="flex gap-6 items-start">
+                {/* Left Column — Phase Navigator */}
+                <aside className="hidden lg:block w-52 shrink-0">
+                  <div className="sticky top-6">
+                    <PhaseNavigator
+                      phases={phases}
+                      isLive={isProcessing}
+                      sessionHistory={history.slice(0, 5).map(h => ({ id: h.id, query: h.query, status: h.status, created_at: h.created_at }))}
+                      onSessionClick={loadSession}
+                    />
+                  </div>
+                </aside>
 
-                  {/* Research Plan Visualization */}
-                  {result?.metadata?.task_graph && (
+                {/* Center Column — Main Content */}
+                <main className="flex-1 min-w-0">
+                <div className="space-y-4 mb-6">
+
+                  {/* Research Plan Visualization — developer only */}
+                  {isDeveloperMode && result?.metadata?.task_graph && (
                     <div className="mb-6 animate-in fade-in slide-in-from-bottom-2 duration-500">
                       <ResearchPlan plan={result.metadata.task_graph} />
                     </div>
                   )}
 
-                  {/* Logs Accordion/Terminal */}
-                  <div className="bg-zinc-950 border border-zinc-800 rounded-lg overflow-hidden">
-                    <div className="flex items-center justify-between px-4 py-2 bg-zinc-900/50 border-b border-zinc-800">
-                      <span className="text-xs font-mono text-zinc-400 flex items-center gap-2">
-                        <Terminal className="h-3 w-3" />
-                        AGENT TERMINAL
-                      </span>
-                      {isProcessing && <Loader2 className="h-3 w-3 animate-spin text-zinc-500" />}
+                  {/* Logs Accordion/Terminal — developer only (always visible while processing) */}
+                  {(isDeveloperMode || isProcessing) && (
+                    <div className="bg-zinc-950 border border-zinc-800 rounded-lg overflow-hidden">
+                      <div className="flex items-center justify-between px-4 py-2 bg-zinc-900/50 border-b border-zinc-800">
+                        <span className="text-xs font-mono text-zinc-400 flex items-center gap-2">
+                          <Terminal className="h-3 w-3" />
+                          AGENT TERMINAL
+                        </span>
+                        {isProcessing && <Loader2 className="h-3 w-3 animate-spin text-zinc-500" />}
+                      </div>
+                      <div ref={scrollRef} className={cn("overflow-y-auto p-4 font-mono text-xs text-zinc-400 space-y-1 transition-all duration-300", result ? "h-32" : "h-64")}>
+                        {logs.map((log, i) => (
+                          <div key={i} className="flex gap-2">
+                            <span className="text-zinc-600 shrink-0">{log.timestamp.split('T')[1].split('.')[0]}</span>
+                            <span className={log.message.includes("Error") ? "text-red-400" : ""}>{log.message}</span>
+                          </div>
+                        ))}
+                        {logs.length === 0 && <span className="text-zinc-600">Initializing agent...</span>}
+                      </div>
                     </div>
-                    {/* Only show logs if processing or if no result yet, or collapsed if done */}
-                    <div ref={scrollRef} className={cn("overflow-y-auto p-4 font-mono text-xs text-zinc-400 space-y-1 transition-all duration-300", result ? "h-32" : "h-64")}>
-                      {logs.map((log, i) => (
-                        <div key={i} className="flex gap-2">
-                          <span className="text-zinc-600 shrink-0">{log.timestamp.split('T')[1].split('.')[0]}</span>
-                          <span className={log.message.includes("Error") ? "text-red-400" : ""}>{log.message}</span>
-                        </div>
-                      ))}
-                      {logs.length === 0 && <span className="text-zinc-600">Initializing agent...</span>}
-                    </div>
-                  </div>
+                  )}
                 </div>
-              </div>
 
               {/* Final Report */}
               {result && (
@@ -577,129 +794,66 @@ function ResearchPageContent() {
                     <span className="font-medium">Research Complete</span>
                   </div>
 
-                  {metrics && (
-                    <Card
-                      className={cn(
-                        "border shadow-lg",
-                        isQuickMode
-                          ? "bg-zinc-900/40 border-zinc-800"
-                          : "bg-gradient-to-br from-zinc-900/70 via-zinc-950 to-zinc-900/70 border-zinc-700",
-                        reflexionTriggered && "animate-[pulse_1.2s_ease-in-out_1]"
-                      )}
-                    >
-                      <CardHeader className="pb-3">
-                        <CardTitle className="text-sm font-semibold text-zinc-200">Performance Metrics</CardTitle>
-                        <CardDescription className="text-xs text-zinc-500 flex flex-wrap items-center gap-2">
-                          <span>
-                            Mode: <span className="font-medium text-zinc-300">{metricsMode}</span>
-                          </span>
-                          {reflexionTriggered && (
-                            <Badge className="border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.25)]">
-                              Reflexion Activated
-                            </Badge>
-                          )}
-                        </CardDescription>
-                      </CardHeader>
-                      <CardContent className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                        <div className="rounded-lg border border-zinc-800/60 bg-black/30 p-3 sm:col-span-2 lg:col-span-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="text-[11px] uppercase tracking-wide text-zinc-500">Planning Depth</div>
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "text-[10px] uppercase tracking-wide",
-                                isQuickMode
-                                  ? "border-zinc-700 text-zinc-400"
-                                  : "border-zinc-600 text-zinc-200"
-                              )}
-                            >
-                              {isQuickMode ? "Shallow Planning" : "Hierarchical Planning"}
-                            </Badge>
-                          </div>
-                          <div className="mt-2 flex flex-wrap gap-3">
-                            <span className="text-xs px-2 py-1 rounded-full border border-zinc-800 text-zinc-300">
-                              Nodes: {metrics.task_graph?.total_nodes ?? 0}
-                            </span>
-                            <span className="text-xs px-2 py-1 rounded-full border border-zinc-800 text-zinc-300">
-                              Depth: {metrics.task_graph?.max_depth ?? 0}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-zinc-800/60 bg-black/30 p-3">
-                          <div className="text-[11px] uppercase tracking-wide text-zinc-500">Latency</div>
-                          <div className="text-lg font-semibold text-zinc-100">
-                            {(metrics.latency ?? 0).toFixed(2)}s
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-zinc-800/60 bg-black/30 p-3">
-                          <div className="text-[11px] uppercase tracking-wide text-zinc-500">Prompt Tokens</div>
-                          <div className="text-lg font-semibold text-zinc-100">
-                            {metrics.prompt_tokens ?? 0}
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-zinc-800/60 bg-black/30 p-3">
-                          <div className="text-[11px] uppercase tracking-wide text-zinc-500">Completion Tokens</div>
-                          <div className="text-lg font-semibold text-zinc-100">
-                            {metrics.completion_tokens ?? 0}
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-zinc-800/60 bg-black/30 p-3">
-                          <div className="text-[11px] uppercase tracking-wide text-zinc-500">Estimated Cost</div>
-                          <div className="text-lg font-semibold text-zinc-100">
-                            ${Number(metrics.cost_estimate ?? 0).toFixed(4)}
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-zinc-800/60 bg-black/30 p-3 sm:col-span-2 lg:col-span-2">
-                          <div className="text-[11px] uppercase tracking-wide text-zinc-500">Models Used</div>
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {metrics.models_used && Object.keys(metrics.models_used).length > 0 ? (
-                              Object.entries(metrics.models_used).map(([provider, tokens]) => (
-                                <span
-                                  key={provider}
-                                  className={cn(
-                                    "text-xs px-2 py-1 rounded-full border",
-                                    isQuickMode
-                                      ? "border-zinc-700 text-zinc-400"
-                                      : "border-zinc-600 text-zinc-200"
-                                  )}
-                                >
-                                  {provider}: {tokens}
-                                </span>
-                              ))
-                            ) : (
-                              <span className="text-xs text-zinc-500">No model usage recorded</span>
-                            )}
-                          </div>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  )}
-
-                  {sessionId && !isProcessing && (
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                      <Input
-                        value={continueQuery}
-                        onChange={(e) => setContinueQuery(e.target.value)}
-                        placeholder="Continue this research..."
-                        className="bg-black/30 border-zinc-800 text-zinc-200 placeholder:text-zinc-500"
-                      />
-                      <Button
-                        onClick={handleContinue}
-                        disabled={!continueQuery.trim()}
-                        className="bg-zinc-100 hover:bg-white text-black"
-                      >
-                        Continue
-                      </Button>
-                    </div>
-                  )}
-
                   <Card className="bg-zinc-950 border-zinc-800 text-zinc-300 shadow-xl">
                     <CardContent className="prose prose-invert max-w-none pt-8 px-8 pb-8">
                       <div className="markdown-body">
-                        <Markdown content={result.report} sources={result.sources} />
+                        <ClaimExpander
+                          content={result.report}
+                          sources={result.sources}
+                          claims={claims}
+                          onChallenge={handleChallengeClaim}
+                          onViewGenome={handleViewGenome}
+                          isChallenging={isChallenging}
+                        />
                       </div>
                     </CardContent>
                   </Card>
+
+                  {/* Part 4: Comparison Table */}
+                  {comparisonResult && <ComparisonTable comparison={comparisonResult} />}
+
+                  {/* Part 4: Challenge Result */}
+                  {challengeResult && (
+                    <ChallengeResultDisplay
+                      result={challengeResult}
+                      onDismiss={() => setChallengeResult(null)}
+                    />
+                  )}
+
+                  {/* Research Gaps Section */}
+                  {researchGaps && (
+                    <ResearchGaps
+                      gaps={researchGaps}
+                      onFollowupClick={(q: string) => handleSubmit(undefined, q)}
+                    />
+                  )}
+
+                  {/* Contradiction Detection Section */}
+                  <ContradictionSection contradictions={contradictions} />
+
+                  {/* Continuation Buttons */}
+                  {!isProcessing && continuations.length > 0 && (
+                    <ContinuationButtons
+                      continuations={continuations}
+                      sessionId={sessionId || undefined}
+                      onFollowupClick={(q: string) => handleSubmit(undefined, q)}
+                      onExportClick={() => {}}
+                    />
+                  )}
+
+                  {/* Part 4: Evidence Graph Toggle */}
+                  {!isProcessing && result && (
+                    <div className="flex gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowEvidenceGraph(true)}
+                        className="border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 gap-1.5 text-xs"
+                      >
+                        🕸️ View Evidence Graph
+                      </Button>
+                    </div>
+                  )}
 
                   {/* Sources Section */}
                   {result.sources && result.sources.length > 0 && (
@@ -765,7 +919,7 @@ function ResearchPageContent() {
                         <CardTitle className="text-sm font-medium text-zinc-400">Sources Analyzed</CardTitle>
                       </CardHeader>
                       <CardContent>
-                        <div className="text-2xl font-bold text-zinc-100">{result.sources?.length || result.metadata?.validated_findings || 0}</div>
+                        <div className="text-2xl font-bold text-zinc-100">{trustMetrics?.sources_analyzed ?? result.sources?.length ?? 0}</div>
                       </CardContent>
                     </Card>
                     <Card className="bg-zinc-900/20 border-zinc-800">
@@ -773,7 +927,7 @@ function ResearchPageContent() {
                         <CardTitle className="text-sm font-medium text-zinc-400">Duration</CardTitle>
                       </CardHeader>
                       <CardContent>
-                        <div className="text-2xl font-bold text-zinc-100">{result.metadata?.duration_seconds || 60}s</div>
+                        <div className="text-2xl font-bold text-zinc-100">{metrics?.latency ? `${metrics.latency.toFixed(1)}s` : "—"}</div>
                       </CardContent>
                     </Card>
                     <Card className="bg-zinc-900/20 border-zinc-800">
@@ -781,7 +935,11 @@ function ResearchPageContent() {
                         <CardTitle className="text-sm font-medium text-zinc-400">Claims Verified</CardTitle>
                       </CardHeader>
                       <CardContent>
-                        <div className="text-2xl font-bold text-zinc-100">{result.metadata?.evidence_graph?.claims?.length || 0}</div>
+                        <div className="text-2xl font-bold text-zinc-100">
+                          {trustMetrics
+                            ? `${trustMetrics.claims_verified} / ${trustMetrics.claims_total}`
+                            : Object.keys(result.metadata?.evidence_graph?.claims ?? {}).length}
+                        </div>
                       </CardContent>
                     </Card>
                   </div>
@@ -935,10 +1093,56 @@ function ResearchPageContent() {
                   </div>
                 </div>
               )}
+              </main>
+
+              {/* Right Column — Panels */}
+              <aside className="hidden xl:block w-72 shrink-0">
+                <div className="sticky top-6 space-y-4">
+                  <DeveloperModeToggle
+                    enabled={isDeveloperMode}
+                    onToggle={handleDevModeToggle}
+                  />
+                  {trustMetrics && (
+                    <TrustPanel
+                      metrics={trustMetrics}
+                      onContradictionClick={() =>
+                        document.getElementById("contradictions-section")?.scrollIntoView({ behavior: "smooth" })
+                      }
+                    />
+                  )}
+                  {researchMetrics && (
+                    <MetricsPanel metrics={researchMetrics} isDeveloperMode={isDeveloperMode} />
+                  )}
+                </div>
+              </aside>
+              </div>
+
+              <MobilePanelsDrawer
+                trustMetrics={trustMetrics}
+                researchMetrics={researchMetrics}
+                isDeveloperMode={isDeveloperMode}
+                onContradictionClick={() =>
+                  document.getElementById("contradictions-section")?.scrollIntoView({ behavior: "smooth" })
+                }
+              />
             </div>
           )}
         </div>
       </div>
+
+      {/* Part 4: Modals */}
+      <EvidenceGraph
+        sessionId={sessionId || ""}
+        isOpen={showEvidenceGraph}
+        onClose={() => setShowEvidenceGraph(false)}
+      />
+      {genomeData && (
+        <SourceGenome
+          genome={genomeData}
+          isOpen={genomeOpen}
+          onClose={() => setGenomeOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -188,6 +188,7 @@ Format as JSON array:
         
         response = self.llm.chat(
             messages=[{"role": "user", "content": mock_prompt}],
+            model="fast",
             temperature=0.7,
         )
         
@@ -246,15 +247,37 @@ Format as JSON array:
         Returns:
             Processed findings ready for validation
         """
+        from urllib.parse import urlparse
+
         findings = []
-        for result in results:
+        for hop_idx, result in enumerate(results):
+            url = result.get("url", "Unknown")
+            domain = ""
+            try:
+                domain = urlparse(url).netloc.replace("www.", "")
+            except Exception:
+                domain = "unknown"
+
+            # Build citation_chain entry for Source Genome Tracer (Part 4)
+            citation_hop = {
+                "hop": hop_idx + 1,
+                "url": url,
+                "domain": domain,
+                "domain_trust": result.get("score", 0.5),
+                "claim_text_at_this_hop": (result.get("content") or "")[:200],
+                "source_type": result.get("source", self.search_provider),
+                "fetch_method": self.search_provider,
+            }
+
             finding = {
                 "content": result.get("content", ""),
-                "source": result.get("url", "Unknown"),
+                "source": url,
                 "agent": "web_search",
                 "title": result.get("title", ""),
                 "search_score": result.get("score", 0),
                 "reliability_score": None,  # To be filled by SVA
+                "domain": domain,
+                "citation_chain": [citation_hop],
             }
             findings.append(finding)
             

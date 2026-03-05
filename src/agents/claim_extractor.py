@@ -323,14 +323,31 @@ JSON claims:"""
         sources = input_data.get("sources", [])
         content = input_data.get("content", "")
         source_url = input_data.get("source_url", input_data.get("url", ""))
-        max_claims = input_data.get("max_claims", 10)
+        mode = input_data.get("mode", "quick")
+        # Scale max_claims by mode: deep/technical get more claims
+        default_max = 30 if mode in ("deep", "technical") else 10
+        max_claims = input_data.get("max_claims", default_max)
         
         try:
             if sources:
+                # Cap sources to avoid diluting claims across too many
+                MAX_SOURCES = 20
+                if len(sources) > MAX_SOURCES:
+                    # Prefer sources with content, sorted by reliability
+                    scored = sorted(
+                        sources,
+                        key=lambda s: float(s.get("reliability_score", s.get("score", 0.5))),
+                        reverse=True,
+                    )
+                    sources = scored[:MAX_SOURCES]
+                
+                # Ensure at least 2 claims per source (never 0)
+                max_claims_per_source = max(2, max_claims // max(1, len(sources)))
+                
                 # Batch extraction
                 claims = self.extract_claims_batch(
                     sources=sources,
-                    max_claims_per_source=max_claims // len(sources) if sources else max_claims,
+                    max_claims_per_source=max_claims_per_source,
                 )
             elif content:
                 # Single content extraction

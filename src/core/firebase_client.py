@@ -77,7 +77,21 @@ try:
         logger.info("Firebase Admin SDK initialized (credentials: %s)", _cred_path)
 
     # Shared Firestore client
-    db = firestore.client()
+    _candidate_db = firestore.client()
+
+    # Probe: make sure the Firestore API is actually usable
+    # (credentials may load fine but the API can be disabled in GCP)
+    try:
+        _candidate_db.collection("_health").limit(1).get()
+        db = _candidate_db
+        logger.info("Firestore client is connected and operational.")
+    except Exception as probe_exc:
+        logger.warning(
+            "Firestore API is not reachable (API disabled or network issue). "
+            "Running WITHOUT Firestore persistence. Probe error: %s",
+            probe_exc,
+        )
+        db = None
 
 except Exception as exc:
     logger.warning(

@@ -101,6 +101,12 @@ class HierarchicalPlannerAgent(BaseAgent):
         goals = self._decompose_into_goals(query, prefs, previous_summary, previous_messages)
         if quick_mode:
             goals = goals[:1]  # single layer focus
+        else:
+            goals = goals[:3]  # cap at 3 goals to prevent task explosion
+        
+        # For continuation queries (have prior context), reduce to 2 goals
+        if previous_summary or previous_messages:
+            goals = goals[:2]
         
         # Expand each goal into tasks
         top_k = prefs.get("top_k", 5)
@@ -112,6 +118,15 @@ class HierarchicalPlannerAgent(BaseAgent):
                 
                 if task.is_search_task():
                     search_task_ids.append(task.id)
+        
+        # Safety cap: if too many search tasks were generated, prune
+        MAX_SEARCH_TASKS = 6 if not quick_mode else 2
+        if len(search_task_ids) > MAX_SEARCH_TASKS:
+            # Remove excess search nodes from graph
+            excess = search_task_ids[MAX_SEARCH_TASKS:]
+            for eid in excess:
+                graph.remove_node(eid)
+            search_task_ids = search_task_ids[:MAX_SEARCH_TASKS]
         
         # Add claim extraction tasks (depend on searches)
         extract_task = TaskNode(
@@ -192,6 +207,7 @@ class HierarchicalPlannerAgent(BaseAgent):
         Returns:
             List of goal dictionaries with focus areas
         """
+        output_mode = preferences.get("output_mode", preferences.get("mode", "deep"))
         context_snippets = []
         if previous_summary:
                 context_snippets.append(f"Previous summary:\n{previous_summary}")
@@ -203,12 +219,22 @@ class HierarchicalPlannerAgent(BaseAgent):
                 context_snippets.append(f"Recent conversation:\n{msgs_text}")
         prior_context = "\n\n".join(context_snippets) if context_snippets else "None"
 
-        prompt = f"""Analyze this research query and identify 3-5 distinct research goals.
+        mode_instruction = ""
+        if output_mode == "technical":
+            mode_instruction = (
+                "\nIMPORTANT: The user wants a TECHNICAL breakdown. "
+                "Prioritize 'technical' and 'academic' search types. "
+                "Focus on implementation details, architectures, code, APIs, benchmarks, and specifications. "
+                "Every goal should include 'technical' in its search_types."
+            )
+
+        prompt = f"""Analyze this research query and identify 2-3 distinct research goals.
 
 Query: {query}
 
 Prior context (use to refine and avoid restarting work):
 {prior_context}
+{mode_instruction}
 
 For each goal, specify:
 1. focus: The specific aspect to investigate
@@ -228,6 +254,7 @@ JSON goals:"""
         try:
             response = self.llm.chat(
                 messages=[{"role": "user", "content": prompt}],
+                model="fast",
                 temperature=0.3,
                 max_tokens=1000,
             )
@@ -247,7 +274,22 @@ JSON goals:"""
         except Exception as e:
             self.log(f"Goal decomposition failed: {e}, using defaults")
             
-            # Default goals
+            # Default goals — vary by output mode
+            if output_mode == "technical":
+                return [
+                    {
+                        "focus": "Technical implementation and architecture",
+                        "search_types": ["technical", "web"],
+                        "priority": 1,
+                        "depth": "deep"
+                    },
+                    {
+                        "focus": "Specifications, APIs, and benchmarks",
+                        "search_types": ["technical", "academic"],
+                        "priority": 1,
+                        "depth": "deep"
+                    },
+                ]
             return [
                 {
                     "focus": "Current information and developments",
@@ -368,8 +410,8 @@ JSON goals:"""
         
         new_search_ids = []
         
-        # Add new search tasks for gaps
-        for i, gap in enumerate(knowledge_gaps[:3]):  # Limit to 3 new searches
+        # Add new search tasks for gaps (limit to 2 to avoid blowup)
+        for i, gap in enumerate(knowledge_gaps[:2]):
             # Determine search type based on gap content
             search_type = TaskType.SEARCH_WEB
             if any(term in gap.lower() for term in ["paper", "research", "study", "academic"]):
@@ -466,6 +508,7 @@ Generate a task graph as JSON:"""
         try:
             response = self.llm.chat(
                 messages=[{"role": "user", "content": prompt}],
+                model="fast",
                 temperature=0.3,
                 max_tokens=2000,
             )
