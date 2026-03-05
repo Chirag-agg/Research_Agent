@@ -80,11 +80,23 @@ try:
     _candidate_db = firestore.client()
 
     # Probe: make sure the Firestore API is actually usable
-    # (credentials may load fine but the API can be disabled in GCP)
+    # (credentials may load fine but the API can be disabled in GCP).
+    # Run in a daemon thread with a hard timeout so a gRPC retry loop can't
+    # hang startup.  shutdown(wait=False) ensures we don't block waiting for
+    # the gRPC thread to drain if it times out.
+    import concurrent.futures as _cf
+    _probe_pool = _cf.ThreadPoolExecutor(max_workers=1)
     try:
-        _candidate_db.collection("_health").limit(1).get()
+        _future = _probe_pool.submit(_candidate_db.collection("_health").limit(1).get)
+        _future.result(timeout=10)
         db = _candidate_db
         logger.info("Firestore client is connected and operational.")
+    except _cf.TimeoutError:
+        logger.warning(
+            "Firestore health-check timed out after 10 s. "
+            "Running WITHOUT Firestore persistence."
+        )
+        db = None
     except Exception as probe_exc:
         logger.warning(
             "Firestore API is not reachable (API disabled or network issue). "
@@ -92,6 +104,8 @@ try:
             probe_exc,
         )
         db = None
+    finally:
+        _probe_pool.shutdown(wait=False)
 
 except Exception as exc:
     logger.warning(

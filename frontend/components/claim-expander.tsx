@@ -38,6 +38,14 @@ function buildClaimMap(claims: Claim[]): Map<number, Claim> {
  * ClaimButton components (if claims exist) or the existing HoverCard
  * source preview (fallback).
  */
+/**
+ * Normalize full-width Unicode brackets (\u3010\u3011, \uff3b\uff3d) to ASCII [N].
+ * Some LLMs emit these instead of standard brackets.
+ */
+function normalizeCitations(text: string): string {
+  return text.replace(/[\u3010\uff3b]\s*(\d+(?:\s*,\s*\d+)*)\s*[\u3011\uff3d]/g, '[$1]');
+}
+
 function replaceCitationsWithClaims(
   children: React.ReactNode,
   sources: Source[],
@@ -51,9 +59,11 @@ function replaceCitationsWithClaims(
 
   return React.Children.map(children, (child) => {
     if (typeof child === "string") {
+      // Normalize full-width brackets before matching
+      const normalized = normalizeCitations(child);
       // Match [N], [Source N], [Ref N], [Source 1, 2, 3] etc.
       const regex = /(\[(?:Source\s+|Ref\s+)?[\d]+(?:\s*,\s*\d+)*\]|\(Source\s+[\d,\s]+\))/gi;
-      const parts = child.split(regex);
+      const parts = normalized.split(regex);
 
       return parts.map((part, i) => {
         const citationMatch = part.match(

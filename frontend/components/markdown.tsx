@@ -106,17 +106,27 @@ const CitationGroup = ({ indices, sources }: { indices: number[], sources: Sourc
     );
 };
 
+/**
+ * Normalize full-width Unicode brackets (\u3010\u3011, \uff3b\uff3d) to ASCII [N].
+ */
+function normalizeCitations(text: string): string {
+    return text.replace(/[\u3010\uff3b]\s*(\d+(?:\s*,\s*\d+)*)\s*[\u3011\uff3d]/g, '[$1]');
+}
+
 const replaceCitations = (children: React.ReactNode, sources: Source[] = []) => {
     if (!sources || sources.length === 0) return children;
 
     return React.Children.map(children, (child) => {
         if (typeof child === 'string') {
-            // Regex to match (Source 1), [Source 1], (Source 1, 2) etc.
-            const regex = /([(\[]Source\s+[\d,\s]+(?:,.*?)?[)\]])/gi;
-            const parts = child.split(regex);
+            // Normalize full-width brackets before matching
+            const normalized = normalizeCitations(child);
+            // Regex to match [N], (Source 1), [Source 1], (Source 1, 2) etc.
+            const regex = /([(\[](?:Source\s+)?[\d]+(?:[\s,]+\d+)*[)\]])/gi;
+            const parts = normalized.split(regex);
 
             return parts.map((part, i) => {
-                const isCitation = part.match(/^[(\[]Source\s+/i);
+                // Match [N], [Source N], (Source N), [N, N] etc.
+                const isCitation = part.match(/^[(\[](?:Source\s+)?(\d[\d,\s]*)[)\]]$/i);
                 if (isCitation) {
                     // Extract all numbers
                     const indices = [...part.matchAll(/(\d+)/g)]

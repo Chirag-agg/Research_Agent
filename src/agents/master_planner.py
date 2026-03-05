@@ -300,8 +300,23 @@ STRICT OUTPUT RULES:
             max_tokens=8192,
         )
         
-        return response.content
+        return self._normalize_citations(response.content)
     
+    @staticmethod
+    def _normalize_citations(text: str) -> str:
+        """Normalize full-width bracket citations to ASCII brackets.
+
+        LLMs (especially Cerebras) sometimes emit \u3010N\u3011 instead of [N].
+        This converts ALL full-width bracket variants so the frontend regex
+        can always match them.
+        """
+        import re
+        # \u3010 = \u3010  \u3011 = \u3011  (full-width white brackets)
+        # \uff3b = \uff3b  \uff3d = \uff3d  (full-width square brackets)
+        text = re.sub(r'[\u3010\uff3b]\s*(\d+(?:\s*,\s*\d+)*)\s*[\u3011\uff3d]',
+                      lambda m: '[' + m.group(1) + ']', text)
+        return text
+
     # V2: Enhanced synthesis methods
     
     def cluster_claims(
