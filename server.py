@@ -1244,6 +1244,84 @@ class RunbookRequest(BaseModel):
     target_cloud: str = "AWS"
 
 
+def _transform_architecture_for_frontend(
+    plan: Dict[str, Any], request: "ArchitectureRequest"
+) -> Dict[str, Any]:
+    """Transform backend architecture plan to match the frontend ArchitecturePlan interface."""
+    constraints = request.constraints or {}
+
+    # metadata: {system_name, dau, compliance_requirements, confidence_score}
+    raw_meta = plan.get("metadata", {})
+    plan["metadata"] = {
+        "system_name": raw_meta.get("generated_for", request.system_name),
+        "dau": constraints.get("daily_active_users", 0),
+        "compliance_requirements": constraints.get("compliance_requirements", []),
+        "confidence_score": raw_meta.get("confidence", request.confidence_score),
+    }
+
+    # components: [{name, purpose, technology, sla}] from component_breakdown
+    if "component_breakdown" in plan and "components" not in plan:
+        plan["components"] = [
+            {
+                "name": c.get("name", ""),
+                "purpose": c.get("purpose", ""),
+                "technology": c.get("technology", ""),
+                "sla": c.get("sla", {"availability": "99.9%", "latency_p99": "<500ms"}),
+            }
+            for c in plan.pop("component_breakdown")
+        ]
+
+    # technology_stack: [{component, technology, reasoning, pros, cons, cost_monthly_usd}]
+    raw_stack = plan.get("technology_stack", {})
+    if isinstance(raw_stack, dict):
+        transformed = []
+        for layer, techs in raw_stack.items():
+            if isinstance(techs, list):
+                for t in techs:
+                    if isinstance(t, str):
+                        transformed.append({"component": layer, "technology": t, "reasoning": "", "pros": [], "cons": [], "cost_monthly_usd": 0})
+                    elif isinstance(t, dict):
+                        transformed.append({"component": t.get("component", layer), "technology": t.get("technology", str(t)), "reasoning": t.get("reasoning", ""), "pros": t.get("pros", []), "cons": t.get("cons", []), "cost_monthly_usd": t.get("cost_monthly_usd", 0)})
+            elif isinstance(techs, str):
+                transformed.append({"component": layer, "technology": techs, "reasoning": "", "pros": [], "cons": [], "cost_monthly_usd": 0})
+        plan["technology_stack"] = transformed
+
+    # system_diagram: {format, diagram}
+    raw_diagram = plan.get("system_diagram", "")
+    if isinstance(raw_diagram, str):
+        plan["system_diagram"] = {"format": "mermaid", "diagram": raw_diagram}
+
+    # cost_model: {total_monthly_cost: {total_usd, llm_cost_usd, infrastructure_cost_usd}}
+    raw_cost = plan.get("cost_model", {})
+    if "total_monthly_cost" not in raw_cost:
+        min_cost = raw_cost.get("estimated_monthly_min", 0)
+        max_cost = raw_cost.get("estimated_monthly_max", 0)
+        total = (min_cost + max_cost) / 2 if (min_cost or max_cost) else 0
+        plan["cost_model"] = {
+            "total_monthly_cost": {
+                "total_usd": total,
+                "llm_cost_usd": total * 0.3,
+                "infrastructure_cost_usd": total * 0.7,
+            }
+        }
+
+    # risk_mitigation: [{risk, probability, impact, mitigation: string[], rto}]
+    raw_risks = plan.get("risk_mitigation", [])
+    if raw_risks and isinstance(raw_risks[0], dict) and "severity" in raw_risks[0]:
+        plan["risk_mitigation"] = [
+            {
+                "risk": r.get("risk", ""),
+                "probability": r.get("severity", "medium"),
+                "impact": r.get("severity", "medium"),
+                "mitigation": [r["mitigation"]] if isinstance(r.get("mitigation"), str) else r.get("mitigation", []),
+                "rto": r.get("rto", "< 1 hour"),
+            }
+            for r in raw_risks
+        ]
+
+    return plan
+
+
 @app.post("/api/generate-architecture")
 async def generate_architecture(request: ArchitectureRequest):
     """Generate a production architecture plan from research results."""
@@ -1262,7 +1340,7 @@ async def generate_architecture(request: ArchitectureRequest):
             tradeoffs=request.tradeoffs,
             confidence_score=request.confidence_score,
         )
-        return plan
+        return _transform_architecture_for_frontend(plan, request)
     except Exception as e:
         logger.error("Architecture generation failed: %s", e)
         raise HTTPException(status_code=500, detail=str(e))

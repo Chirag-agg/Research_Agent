@@ -23,6 +23,8 @@ import {
   AlertCircle,
   Clock,
   Globe,
+  PanelLeft,
+  PanelLeftClose,
 } from "lucide-react";
 import { ClaimExpander } from "@/components/claim-expander";
 import { SourceCard } from "@/components/source-card";
@@ -174,6 +176,8 @@ function ResearchPageContent() {
   const [subjectA, setSubjectA] = useState("");
   const [subjectB, setSubjectB] = useState("");
   const [comparisonResult, setComparisonResult] = useState<ComparisonResult | null>(null);
+  // Track which options panel is expanded
+  const [expandedPanel, setExpandedPanel] = useState<"personalize" | "compare" | null>(null);
   // Part 4: Claim Challenge
   const [challengeResult, setChallengeResult] = useState<ChallengeResult | null>(null);
   const [isChallenging, setIsChallenging] = useState(false);
@@ -182,6 +186,7 @@ function ResearchPageContent() {
   const [genomeOpen, setGenomeOpen] = useState(false);
   // Part 4: Evidence Graph
   const [showEvidenceGraph, setShowEvidenceGraph] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [constraints, setConstraints] = useState({
     dau: 10000,
     peak_rps: 100,
@@ -239,17 +244,14 @@ function ResearchPageContent() {
 
   const fetchHistory = async () => {
     try {
-      console.log("Fetching history from:", `${API_URL}/api/history`);
       const res = await fetch(`${API_URL}/api/history`);
       if (res.ok) {
         const data = await res.json();
-        console.log("History fetched:", data);
         setHistory(data);
-      } else {
-        console.error("History fetch failed with status:", res.status);
       }
-    } catch (e) {
-      console.error("Failed to fetch history:", e);
+      // Silently ignore non-ok responses (auth disabled, empty history, etc.)
+    } catch {
+      // Silently ignore network errors (server not running is expected during development)
     }
   };
 
@@ -594,17 +596,44 @@ function ResearchPageContent() {
       </div>
 
       {/* Sidebar */}
-      <div className="w-[260px] hidden md:flex flex-col border-r border-zinc-900 bg-black/95 backdrop-blur-md p-4 space-y-4 relative z-10">
-        <div className="flex items-center gap-2 px-2 py-1">
-          <div className="h-6 w-6 rounded-md bg-zinc-800 flex items-center justify-center">
+      <div className={cn(
+        "hidden md:flex flex-col border-r border-white/10 bg-black/80 backdrop-blur-xl relative z-10 transition-all duration-300",
+        sidebarCollapsed ? "w-[60px] p-2" : "w-[260px] p-4"
+      )}>
+        {/* Collapse/Expand Button */}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="absolute -right-3 top-4 h-6 w-6 rounded-full bg-zinc-800 border border-white/10 hover:bg-zinc-700 z-20"
+          onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+        >
+          {sidebarCollapsed ? (
+            <PanelLeft className="h-3.5 w-3.5 text-zinc-400" />
+          ) : (
+            <PanelLeftClose className="h-3.5 w-3.5 text-zinc-400" />
+          )}
+        </Button>
+
+        {/* Logo/Brand */}
+        <div className={cn(
+          "flex items-center gap-2 px-2 py-1 mb-4",
+          sidebarCollapsed && "justify-center px-0"
+        )}>
+          <div className="h-6 w-6 rounded-md bg-gradient-to-br from-violet-500 to-fuchsia-500 flex items-center justify-center flex-shrink-0">
             <div className="h-3 w-3 rounded-full bg-white/90" />
           </div>
-          <span className="font-semibold text-sm tracking-tight text-white/90">Deep Research</span>
+          {!sidebarCollapsed && (
+            <span className="font-semibold text-sm tracking-tight text-white/90">Deep Research</span>
+          )}
         </div>
 
+        {/* New Research Button */}
         <Button
           variant="outline"
-          className="w-full justify-start gap-2 bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-300"
+          className={cn(
+            "justify-start gap-2 bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-300 mb-4",
+            sidebarCollapsed ? "w-10 h-10 p-0 justify-center" : "w-full"
+          )}
           onClick={() => {
             setSessionId(null);
             setResult(null);
@@ -625,101 +654,143 @@ function ResearchPageContent() {
             router.push("/research");
             fetchHistory();
           }}
+          title="New Research"
         >
-          <Sparkles className="h-4 w-4" />
-          New Research
+          <Sparkles className="h-4 w-4 flex-shrink-0" />
+          {!sidebarCollapsed && "New Research"}
         </Button>
 
-        <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-hide">
-          <p className="text-xs font-medium text-zinc-400 px-2 py-2">History</p>
-          {history.map((item) => (
+        {/* History Section */}
+        {!sidebarCollapsed && (
+          <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-hide">
+            <p className="text-xs font-medium text-zinc-400 px-2 py-2">History</p>
+            {history.map((item) => (
+              <Button
+                key={item.id}
+                variant="ghost"
+                className={cn(
+                  "w-full justify-start h-8 px-2 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/70",
+                  sessionId === item.id && "bg-zinc-900 text-zinc-100"
+                )}
+                onClick={() => loadSession(item.id)}
+              >
+                <Clock className="mr-2 h-3 w-3 opacity-70" />
+                <span className="truncate text-xs text-left w-full">{item.query || "Untitled Research"}</span>
+              </Button>
+            ))}
+            {history.length === 0 && (
+              <p className="text-xs text-zinc-500 px-2">No history yet</p>
+            )}
+          </div>
+        )}
+
+        {/* Collapsed state - show history icon */}
+        {sidebarCollapsed && (
+          <div className="flex-1 flex flex-col items-center pt-2">
             <Button
-              key={item.id}
               variant="ghost"
-              className={cn(
-                "w-full justify-start h-8 px-2 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/70",
-                sessionId === item.id && "bg-zinc-900 text-zinc-100"
-              )}
-              onClick={() => loadSession(item.id)}
+              size="icon"
+              className="w-10 h-10 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800"
+              onClick={() => setSidebarCollapsed(false)}
+              title="View History"
             >
-              <Clock className="mr-2 h-3 w-3 opacity-70" />
-              <span className="truncate text-xs text-left w-full">{item.query || "Untitled Research"}</span>
+              <Clock className="h-4 w-4" />
             </Button>
-          ))}
-          {history.length === 0 && (
-            <p className="text-xs text-zinc-500 px-2">No history yet</p>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col relative w-full h-full overflow-hidden z-10">
 
         {/* Header / Top Bar */}
-        <div className="absolute top-0 right-0 p-4 flex gap-2 z-20">
+        <div className="absolute top-0 right-0 p-2 sm:p-4 flex gap-1 sm:gap-2 z-20">
           <Link href="/docs" className="hidden sm:inline-flex">
-            <Button variant="outline" className="border-zinc-700 text-zinc-200 hover:bg-zinc-900">
+            <Button variant="outline" className="border-white/20 bg-black/50 text-white hover:bg-white/10">
               Docs
             </Button>
           </Link>
-          <Button variant="ghost" className="text-zinc-400 hover:text-white">Feedback</Button>
-          <Button variant="ghost" className="text-zinc-400 hover:text-white">History</Button>
+          <Button variant="ghost" className="text-white/80 hover:text-white hover:bg-white/10 text-xs sm:text-sm px-2 sm:px-4">Feedback</Button>
+          <Button variant="ghost" className="text-white/80 hover:text-white hover:bg-white/10 text-xs sm:text-sm px-2 sm:px-4">History</Button>
         </div>
 
         <div className="flex-1 overflow-auto">
           {!result && !isProcessing && logs.length === 0 ? (
             // Hero State
-            <div className="h-full flex flex-col items-center justify-center p-8 max-w-3xl mx-auto w-full">
-              <h1 className="text-4xl md:text-5xl font-bold tracking-tight mb-8 text-transparent bg-clip-text bg-gradient-to-b from-white to-zinc-500 text-center">
+            <div className="h-full flex flex-col items-center justify-center p-4 sm:p-6 md:p-8 max-w-4xl mx-auto w-full">
+              <h1 className="text-3xl sm:text-5xl md:text-6xl lg:text-7xl font-bold tracking-tight mb-6 sm:mb-8 md:mb-12 text-transparent bg-clip-text bg-gradient-to-b from-white via-white to-zinc-400 text-center">
                 What do you want to research?
               </h1>
 
               <div className="w-full relative group">
-                <div className="absolute -inset-1 rounded-xl bg-gradient-to-r from-zinc-700 via-zinc-600 to-zinc-700 opacity-20 blur group-hover:opacity-40 transition duration-500" />
-                <div className="relative bg-black rounded-xl border border-zinc-800 p-2 shadow-2xl">
+                <div className="absolute -inset-2 rounded-3xl bg-gradient-to-r from-violet-600/30 via-fuchsia-500/30 to-cyan-500/30 opacity-30 blur-2xl group-hover:opacity-50 transition duration-500" />
+                <div className="relative bg-black/90 backdrop-blur-md rounded-3xl border border-white/10 p-4 sm:p-6 shadow-2xl">
                   <Textarea
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     onKeyDown={handleKeyDown}
-                    placeholder="Ask Deep Research to investigate..."
-                    className="min-h-[60px] w-full resize-none border-0 bg-transparent text-lg placeholder:text-zinc-600 focus-visible:ring-0 px-4 py-3"
+                    placeholder="What topic are you curious about?"
+                    className="min-h-[100px] sm:min-h-[120px] w-full resize-none border-0 bg-transparent text-lg sm:text-xl placeholder:text-base sm:placeholder:text-lg placeholder:text-zinc-500 focus-visible:ring-0 px-2 py-3"
                   />
-                  <div className="flex flex-col gap-3 px-2 py-2 mt-2">
-                    <ModeSelector selected={outputMode} onChange={setOutputMode} />
-                    <PersonalizationFields
-                      audience={audience}
-                      expertiseLevel={expertiseLevel}
-                      onAudienceChange={setAudience}
-                      onExpertiseLevelChange={setExpertiseLevel}
-                    />
-                    <ComparisonInput
-                      comparisonMode={comparisonMode}
-                      setComparisonMode={setComparisonMode}
-                      subjectA={subjectA}
-                      setSubjectA={setSubjectA}
-                      subjectB={subjectB}
-                      setSubjectB={setSubjectB}
-                    />
-                    <div className="flex gap-2 items-center justify-end">
-                      <Button size="icon" variant="ghost" className="h-8 w-8 text-zinc-500 hover:text-zinc-300 rounded-lg">
-                        <Search className="h-4 w-4" />
-                      </Button>
+                  <div className="mt-4 sm:mt-6 space-y-4 sm:space-y-5">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 sm:gap-4">
+                      <ModeSelector selected={outputMode} onChange={setOutputMode} />
                       <Button
                         onClick={() => handleSubmit()}
                         disabled={!query.trim()}
-                        className="bg-zinc-100 hover:bg-white text-black h-8 w-8 p-0 rounded-lg transition-all"
+                        className="bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white h-12 px-6 sm:px-8 rounded-xl font-semibold text-base transition-all disabled:opacity-40 shadow-lg shadow-violet-500/25 hover:shadow-violet-500/40 hover:scale-[1.02] active:scale-[0.98] w-full sm:w-auto"
                       >
-                        <ArrowUp className="h-4 w-4" />
+                        Research
                       </Button>
+                    </div>
+                    <div className="space-y-3 pt-4 border-t border-white/5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <PersonalizationFields
+                          audience={audience}
+                          expertiseLevel={expertiseLevel}
+                          onAudienceChange={setAudience}
+                          onExpertiseLevelChange={setExpertiseLevel}
+                          isExpanded={expandedPanel === "personalize"}
+                          onToggle={() => setExpandedPanel(expandedPanel === "personalize" ? null : "personalize")}
+                        />
+                        <ComparisonInput
+                          comparisonMode={comparisonMode}
+                          setComparisonMode={setComparisonMode}
+                          subjectA={subjectA}
+                          setSubjectA={setSubjectA}
+                          subjectB={subjectB}
+                          setSubjectB={setSubjectB}
+                          isExpanded={expandedPanel === "compare"}
+                          onToggle={() => setExpandedPanel(expandedPanel === "compare" ? null : "compare")}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-8 flex gap-3 text-zinc-500">
-                <span className="text-xs bg-zinc-900/50 border border-zinc-800 px-3 py-1 rounded-full hover:border-zinc-700 cursor-pointer transition-colors">Latest AI architectures</span>
-                <span className="text-xs bg-zinc-900/50 border border-zinc-800 px-3 py-1 rounded-full hover:border-zinc-700 cursor-pointer transition-colors">Quantum computing trends</span>
-                <span className="text-xs bg-zinc-900/50 border border-zinc-800 px-3 py-1 rounded-full hover:border-zinc-700 cursor-pointer transition-colors">CRISPR advancements</span>
+              <div className="mt-6 sm:mt-8 md:mt-10 flex flex-wrap justify-center gap-2 sm:gap-3 text-zinc-400 px-2">
+                <button 
+                  type="button"
+                  onClick={() => setQuery("Latest AI architectures")}
+                  className="text-xs sm:text-sm bg-zinc-800/60 backdrop-blur border border-white/5 px-3 sm:px-5 py-2 sm:py-2.5 rounded-full hover:bg-zinc-700/60 hover:text-zinc-200 cursor-pointer transition-all"
+                >
+                  Latest AI architectures
+                </button>
+                <button 
+                  type="button"
+                  onClick={() => setQuery("Quantum computing trends")}
+                  className="text-xs sm:text-sm bg-zinc-800/60 backdrop-blur border border-white/5 px-3 sm:px-5 py-2 sm:py-2.5 rounded-full hover:bg-zinc-700/60 hover:text-zinc-200 cursor-pointer transition-all"
+                >
+                  Quantum computing trends
+                </button>
+                <button 
+                  type="button"
+                  onClick={() => setQuery("CRISPR advancements")}
+                  className="text-xs sm:text-sm bg-zinc-800/60 backdrop-blur border border-white/5 px-3 sm:px-5 py-2 sm:py-2.5 rounded-full hover:bg-zinc-700/60 hover:text-zinc-200 cursor-pointer transition-all"
+                >
+                  CRISPR advancements
+                </button>
               </div>
             </div>
           ) : (

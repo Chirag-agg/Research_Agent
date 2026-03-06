@@ -1,9 +1,20 @@
 "use client";
 
 import React from "react";
-import { ArrowLeftRight } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import type { ComparisonInputProps } from "@/types/research";
+import { cn } from "@/lib/utils";
+
+interface ComparisonInputProps {
+  comparisonMode: boolean
+  setComparisonMode: (value: boolean) => void
+  subjectA: string
+  setSubjectA: (value: string) => void
+  subjectB: string
+  setSubjectB: (value: string) => void
+  isExpanded: boolean
+  onToggle: () => void
+}
 
 export function ComparisonInput({
   comparisonMode,
@@ -12,49 +23,77 @@ export function ComparisonInput({
   setSubjectA,
   subjectB,
   setSubjectB,
+  isExpanded,
+  onToggle,
 }: ComparisonInputProps) {
+  const hasSubjects = subjectA.trim() || subjectB.trim();
+  
   return (
-    <div className="space-y-2">
-      {/* Toggle */}
-      <label className="flex items-center gap-2 cursor-pointer select-none group">
-        <div
-          onClick={() => setComparisonMode(!comparisonMode)}
-          className={`relative h-5 w-9 rounded-full transition-colors ${comparisonMode ? "bg-blue-600" : "bg-zinc-800 border border-zinc-700"}`}
-        >
-          <div
-            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform shadow-sm ${comparisonMode ? "translate-x-4" : ""}`}
-          />
-        </div>
-        <span className="text-[12px] text-zinc-400 group-hover:text-zinc-200 flex items-center gap-1.5">
-          <ArrowLeftRight className="h-3.5 w-3.5" />
-          Comparison Mode
-        </span>
-      </label>
+    <div className="w-full">
+      <button
+        type="button"
+        onClick={() => {
+          onToggle();
+          if (!isExpanded) {
+            setComparisonMode(true);
+          }
+        }}
+        className={cn(
+          "w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200",
+          isExpanded 
+            ? "bg-white/10 text-white border border-white/20" 
+            : "text-zinc-400 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20"
+        )}
+      >
+        <span>Compare Mode</span>
+        {isExpanded ? (
+          <ChevronUp className="h-4 w-4 text-zinc-400" />
+        ) : (
+          <ChevronDown className="h-4 w-4 text-zinc-400" />
+        )}
+      </button>
 
-      {/* Subject Inputs */}
-      {comparisonMode && (
-        <div className="flex gap-2 animate-in slide-in-from-top-2 duration-200">
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">Subject A</label>
-            <Input
-              placeholder="e.g. React"
-              value={subjectA}
-              onChange={(e) => setSubjectA(e.target.value)}
-              className="h-8 text-[12px] bg-zinc-900 border-zinc-800 text-zinc-200 placeholder:text-zinc-600"
-            />
+      {isExpanded && (
+        <div className="mt-3 p-3 sm:p-4 bg-black/50 border border-white/10 rounded-xl space-y-3 sm:space-y-4">
+          <p className="text-xs sm:text-sm text-zinc-400">Compare two topics side by side in your research</p>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="flex-1">
+              <label className="text-xs text-zinc-400 mb-1.5 block">First Topic</label>
+              <Input
+                placeholder="e.g., React"
+                value={subjectA}
+                onChange={(e) => setSubjectA(e.target.value)}
+                className="h-10 text-sm bg-black/50 border-white/15 text-white placeholder:text-zinc-600 rounded-lg focus:border-white/30 focus:ring-white/10"
+              />
+            </div>
+            <div className="py-2 sm:pt-5 flex justify-center">
+              <div className="px-3 py-1.5 bg-white/15 rounded-lg border border-white/30">
+                <span className="text-sm text-white font-semibold">VS</span>
+              </div>
+            </div>
+            <div className="flex-1">
+              <label className="text-xs text-zinc-400 mb-1.5 block">Second Topic</label>
+              <Input
+                placeholder="e.g., Vue"
+                value={subjectB}
+                onChange={(e) => setSubjectB(e.target.value)}
+                className="h-10 text-sm bg-black/50 border-white/15 text-white placeholder:text-zinc-600 rounded-lg focus:border-white/30 focus:ring-white/10"
+              />
+            </div>
           </div>
-          <div className="flex items-end pb-1 text-zinc-600">
-            <ArrowLeftRight className="h-4 w-4" />
-          </div>
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">Subject B</label>
-            <Input
-              placeholder="e.g. Vue"
-              value={subjectB}
-              onChange={(e) => setSubjectB(e.target.value)}
-              className="h-8 text-[12px] bg-zinc-900 border-zinc-800 text-zinc-200 placeholder:text-zinc-600"
-            />
-          </div>
+          {comparisonMode && (subjectA.trim() || subjectB.trim()) && (
+            <button
+              type="button"
+              onClick={() => {
+                setComparisonMode(false);
+                setSubjectA("");
+                setSubjectB("");
+              }}
+              className="text-xs text-zinc-500 hover:text-white transition-colors"
+            >
+              Clear comparison
+            </button>
+          )}
         </div>
       )}
     </div>

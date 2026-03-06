@@ -17,6 +17,7 @@ import {
   Presentation,
   CheckSquare,
   Loader2,
+  SendHorizonal,
   type LucideIcon,
 } from "lucide-react";
 import type { ContinuationButtonsProps, Continuation } from "@/types/research";
@@ -53,6 +54,7 @@ export function ContinuationButtons({
   onExportClick,
 }: ContinuationButtonsProps) {
   const [loadingFormat, setLoadingFormat] = useState<string | null>(null);
+  const [followUpQuery, setFollowUpQuery] = useState("");
 
   if (!continuations || continuations.length === 0) return null;
 
@@ -138,6 +140,33 @@ export function ContinuationButtons({
             );
           })}
         </div>
+
+        {/* Follow-up question input */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q = followUpQuery.trim();
+            if (!q) return;
+            onFollowupClick(q);
+            setFollowUpQuery("");
+          }}
+          className="mt-3 flex items-center gap-2"
+        >
+          <input
+            type="text"
+            value={followUpQuery}
+            onChange={(e) => setFollowUpQuery(e.target.value)}
+            placeholder="Ask a follow-up question..."
+            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 text-sm text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-600 focus:border-zinc-600 transition-colors"
+          />
+          <button
+            type="submit"
+            disabled={!followUpQuery.trim()}
+            className="h-9 w-9 rounded-lg border border-zinc-800 bg-zinc-950/50 flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 hover:border-zinc-700 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <SendHorizonal className="h-4 w-4" />
+          </button>
+        </form>
       </div>
 
       {/* Export Actions */}

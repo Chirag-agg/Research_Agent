@@ -14,25 +14,25 @@ interface ScoreBadge {
 }
 
 function confidenceBadge(score: number): ScoreBadge {
-  if (score >= 0.75) return { bg: "bg-[#EBF8F0]", text: "text-[#1A7F4B]", label: "Strong Evidence" }
-  if (score >= 0.50) return { bg: "bg-[#FFFBEA]", text: "text-[#D97706]", label: "Moderate Evidence" }
-  return { bg: "bg-[#FFF0EE]", text: "text-[#C0392B]", label: "Weak Evidence" }
+  if (score >= 0.75) return { bg: "bg-emerald-500/20", text: "text-emerald-400", label: "Strong Evidence" }
+  if (score >= 0.50) return { bg: "bg-amber-500/20", text: "text-amber-400", label: "Moderate Evidence" }
+  return { bg: "bg-rose-500/20", text: "text-rose-400", label: "Weak Evidence" }
 }
 
 function verificationBadge(score: number): ScoreBadge {
-  if (score >= 0.75) return { bg: "bg-[#EBF8F0]", text: "text-[#1A7F4B]", label: "Well Verified" }
-  if (score >= 0.50) return { bg: "bg-[#FFFBEA]", text: "text-[#D97706]", label: "Partially Verified" }
-  return { bg: "bg-[#FFF0EE]", text: "text-[#C0392B]", label: "Under-verified" }
+  if (score >= 0.75) return { bg: "bg-emerald-500/20", text: "text-emerald-400", label: "Well Verified" }
+  if (score >= 0.50) return { bg: "bg-amber-500/20", text: "text-amber-400", label: "Partially Verified" }
+  return { bg: "bg-rose-500/20", text: "text-rose-400", label: "Under-verified" }
 }
 
 function biasRiskBadge(risk: TrustMetrics["bias_risk"]): ScoreBadge {
   switch (risk) {
     case "low":
-      return { bg: "bg-[#EBF8F0]", text: "text-[#1A7F4B]", label: "Low Risk" }
+      return { bg: "bg-emerald-500/20", text: "text-emerald-400", label: "Low Risk" }
     case "medium":
-      return { bg: "bg-[#FFFBEA]", text: "text-[#D97706]", label: "Medium Risk" }
+      return { bg: "bg-amber-500/20", text: "text-amber-400", label: "Medium Risk" }
     case "high":
-      return { bg: "bg-[#FFF0EE]", text: "text-[#C0392B]", label: "High Risk" }
+      return { bg: "bg-rose-500/20", text: "text-rose-400", label: "High Risk" }
   }
 }
 
@@ -53,7 +53,7 @@ function MetricCard({
       tabIndex={clickable ? 0 : undefined}
       onClick={onClick}
       onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") onClick?.() } : undefined}
-      className={`bg-white border border-[#E2E8F0] rounded-lg p-4 min-w-[160px] flex-1 transition-colors hover:border-[#1E3A5F] ${
+      className={`bg-black/50 border border-white/10 rounded-xl p-4 min-w-[160px] flex-1 transition-colors hover:border-white/30 ${
         clickable ? "cursor-pointer" : ""
       }`}
     >
@@ -80,65 +80,65 @@ export function TrustPanel({ metrics, onContradictionClick }: TrustPanelProps) {
     <div className="flex flex-wrap gap-3 mb-6">
       {/* Card 1 — Sources Analyzed */}
       <MetricCard>
-        <p className="text-[28px] font-bold text-[#1E3A5F] leading-none">{metrics.sources_analyzed}</p>
-        <p className="text-xs text-gray-500 mt-1">Sources Analyzed</p>
-        <p className="text-[10px] text-gray-400 mt-1 leading-tight">
+        <p className="text-[28px] font-bold text-cyan-400 leading-none">{metrics.sources_analyzed}</p>
+        <p className="text-xs text-zinc-300 mt-1">Sources Analyzed</p>
+        <p className="text-[10px] text-zinc-400 mt-1 leading-tight">
           Total web sources collected and reviewed
         </p>
       </MetricCard>
 
       {/* Card 2 — Independent Domains */}
       <MetricCard>
-        <p className="text-[28px] font-bold text-[#1E3A5F] leading-none">{metrics.independent_domains}</p>
-        <p className="text-xs text-gray-500 mt-1">
+        <p className="text-[28px] font-bold text-red-400 leading-none">{metrics.independent_domains}</p>
+        <p className="text-xs text-zinc-300 mt-1">
           {metrics.independent_domains} of {metrics.sources_analyzed} unique domains
         </p>
-        <p className="text-[10px] text-gray-400 mt-1 leading-tight">
+        <p className="text-[10px] text-zinc-400 mt-1 leading-tight">
           Higher diversity = less chance of single-source bias
         </p>
       </MetricCard>
 
       {/* Card 3 — Claims Verified */}
       <MetricCard>
-        <p className="text-[28px] font-bold text-[#1E3A5F] leading-none">
+        <p className="text-[28px] font-bold text-white leading-none">
           {metrics.claims_verified} / {metrics.claims_total}
         </p>
-        <p className="text-xs text-gray-500 mt-1">Claims Verified</p>
-        <div className="mt-2 h-1.5 w-full rounded-full bg-gray-200">
+        <p className="text-xs text-zinc-300 mt-1">Claims Verified</p>
+        <div className="mt-2 h-1.5 w-full rounded-full bg-white/10">
           <div
-            className="h-1.5 rounded-full bg-[#1A7F4B] transition-all"
+            className="h-1.5 rounded-full bg-white transition-all"
             style={{ width: `${verifiedPct}%` }}
           />
         </div>
-        <p className="text-[10px] text-gray-400 mt-1 leading-tight">
+        <p className="text-[10px] text-zinc-400 mt-1 leading-tight">
           Claims linked to a supporting source
         </p>
       </MetricCard>
 
       {/* Card 4 — Claim Confidence */}
       <MetricCard>
-        <p className="text-[28px] font-bold text-[#1E3A5F] leading-none">
+        <p className="text-[28px] font-bold text-amber-400 leading-none">
           {metrics.confidence_score.toFixed(2)}
         </p>
         <span className={`inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${confidence.bg} ${confidence.text}`}>
           {confidence.label}
         </span>
-        <p className="text-xs text-gray-500 mt-1.5">Claim Confidence</p>
-        <p className="text-[10px] text-gray-400 mt-0.5 leading-tight">
-          Average confidence across all claims based on how well sources support them (0–1 scale)
+        <p className="text-xs text-zinc-300 mt-1.5">Claim Confidence</p>
+        <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight">
+          Average confidence across all claims based on how well sources support them (0-1 scale)
         </p>
       </MetricCard>
 
       {/* Card 5 — Verification Score */}
       <MetricCard>
-        <p className="text-[28px] font-bold text-[#1E3A5F] leading-none">
+        <p className="text-[28px] font-bold text-sky-400 leading-none">
           {metrics.methodology_score.toFixed(2)}
         </p>
         <span className={`inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${verification.bg} ${verification.text}`}>
           {verification.label}
         </span>
-        <p className="text-xs text-gray-500 mt-1.5">Verification Score</p>
-        <p className="text-[10px] text-gray-400 mt-0.5 leading-tight">
+        <p className="text-xs text-zinc-300 mt-1.5">Verification Score</p>
+        <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight">
           Scored from: {Math.round(verifiedPct)}% claims verified + {diversityPct}% source diversity
         </p>
       </MetricCard>
@@ -148,9 +148,9 @@ export function TrustPanel({ metrics, onContradictionClick }: TrustPanelProps) {
         <span className={`inline-block text-sm font-semibold px-3 py-1 rounded-full ${bias.bg} ${bias.text}`}>
           {bias.label}
         </span>
-        <p className="text-xs text-gray-500 mt-2">Bias Risk</p>
-        <p className="text-[10px] text-gray-400 mt-1 leading-tight">
-          {metrics.independent_domains}/{metrics.sources_analyzed} unique domains — {diversityPct >= 70 ? "good" : diversityPct >= 40 ? "moderate" : "low"} source diversity
+        <p className="text-xs text-zinc-300 mt-2">Bias Risk</p>
+        <p className="text-[10px] text-zinc-400 mt-1 leading-tight">
+          {metrics.independent_domains}/{metrics.sources_analyzed} unique domains - {diversityPct >= 70 ? "good" : diversityPct >= 40 ? "moderate" : "low"} source diversity
         </p>
       </MetricCard>
 
@@ -161,19 +161,19 @@ export function TrustPanel({ metrics, onContradictionClick }: TrustPanelProps) {
       >
         {metrics.contradictions_found === 0 ? (
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-[#1A7F4B]" />
-            <span className="text-sm text-gray-500">None Found</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span className="text-sm text-zinc-300">None Found</span>
           </div>
         ) : (
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-[#D97706]" />
-            <span className="inline-block text-sm font-semibold px-2 py-0.5 rounded-full bg-[#FFFBEA] text-[#D97706]">
+            <AlertTriangle className="w-4 h-4 text-amber-400" />
+            <span className="inline-block text-sm font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400">
               {metrics.contradictions_found} Conflicts Found
             </span>
           </div>
         )}
-        <p className="text-xs text-gray-500 mt-1">Contradictions</p>
-        <p className="text-[10px] text-gray-400 mt-0.5 leading-tight">
+        <p className="text-xs text-zinc-300 mt-1">Contradictions</p>
+        <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight">
           Sources that directly disagree with each other
         </p>
       </MetricCard>
@@ -187,7 +187,7 @@ export function TrustPanelSkeleton() {
   return (
     <div className="flex flex-wrap gap-3 mb-6">
       {Array.from({ length: 7 }).map((_, i) => (
-        <Skeleton key={i} className="h-24 min-w-[140px] flex-1 rounded-lg" />
+        <Skeleton key={i} className="h-24 min-w-[140px] flex-1 rounded-xl bg-white/5" />
       ))}
     </div>
   )

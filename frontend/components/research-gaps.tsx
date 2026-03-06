@@ -2,8 +2,7 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
-import { AlertTriangle, Search, HelpCircle, ArrowRight } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Search, HelpCircle, ArrowRight } from "lucide-react";
 import type { ResearchGapsProps } from "@/types/research";
 
 const sectionConfig = [
@@ -12,28 +11,24 @@ const sectionConfig = [
     title: "Insufficient Evidence",
     icon: HelpCircle,
     emptyText: "All claims have adequate supporting evidence.",
-    iconColor: "text-amber-400",
   },
   {
     key: "unresolved_contradictions" as const,
     title: "Unresolved Contradictions",
-    icon: AlertTriangle,
+    icon: HelpCircle,
     emptyText: "No unresolved contradictions detected.",
-    iconColor: "text-orange-400",
   },
   {
     key: "scope_limitations" as const,
     title: "Scope Limitations",
     icon: Search,
     emptyText: "No significant scope limitations identified.",
-    iconColor: "text-yellow-400",
   },
   {
     key: "suggested_followups" as const,
     title: "Suggested Follow-ups",
     icon: ArrowRight,
     emptyText: "No follow-up actions suggested.",
-    iconColor: "text-blue-400",
   },
 ];
 
@@ -48,44 +43,43 @@ export function ResearchGaps({ gaps, onFollowupClick }: ResearchGapsProps) {
   if (!hasAnyGaps) return null;
 
   return (
-    <Card className="border-amber-900/30 bg-[#1a1600]/40 shadow-lg animate-in fade-in slide-in-from-bottom-2 duration-500">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold text-amber-200 flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 text-amber-400" />
+    <div className="bg-zinc-950/95 border border-white/10 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
+      <div>
+        <h3 className="text-lg font-bold text-white flex items-center gap-2 tracking-tight">
           Research Gaps & Limitations
-        </CardTitle>
-        <p className="text-[11px] text-amber-400/60 mt-1">
+        </h3>
+        <p className="text-sm text-zinc-400 mt-1">
           Transparency report — areas where this research may be incomplete or uncertain.
         </p>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {sectionConfig.map(({ key, title, icon: Icon, emptyText, iconColor }) => {
+      </div>
+      <div className="space-y-5">
+        {sectionConfig.map(({ key, title, icon: Icon, emptyText }) => {
           const items = gaps[key];
           if (items.length === 0) return null;
 
           return (
             <div key={key}>
-              <div className="flex items-center gap-2 mb-2">
-                <Icon className={cn("h-3.5 w-3.5", iconColor)} />
-                <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wide">
+              <div className="flex items-center gap-2 mb-3">
+                <Icon className="h-4 w-4 text-zinc-400" />
+                <h4 className="text-sm font-semibold text-zinc-200 uppercase tracking-wide">
                   {title}
                 </h4>
-                <span className="text-[10px] text-zinc-500 font-mono">
+                <span className="text-xs text-zinc-500">
                   ({items.length})
                 </span>
               </div>
-              <ul className="space-y-1.5 ml-5">
+              <ul className="space-y-2.5 ml-6">
                 {items.map((item, i) => (
-                  <li key={i} className="text-[12px] text-zinc-400 leading-relaxed list-disc">
+                  <li key={i} className="text-sm text-zinc-300 leading-relaxed list-disc marker:text-zinc-500">
                     {key === "suggested_followups" && onFollowupClick ? (
                       <button
                         onClick={() => onFollowupClick(item)}
-                        className="text-left hover:text-amber-300 transition-colors cursor-pointer underline underline-offset-2 decoration-amber-800/50 hover:decoration-amber-500/50"
+                        className="text-left hover:text-white transition-colors cursor-pointer underline underline-offset-2 decoration-white/20 hover:decoration-white/50"
                       >
                         {item}
                       </button>
                     ) : (
-                      item
+                      <span className="line-clamp-2">{item}</span>
                     )}
                   </li>
                 ))}
@@ -93,7 +87,7 @@ export function ResearchGaps({ gaps, onFollowupClick }: ResearchGapsProps) {
             </div>
           );
         })}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
