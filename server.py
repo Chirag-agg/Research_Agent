@@ -733,6 +733,14 @@ async def run_research_task_async(
                     result.report,
                     evidence_summary,
                     task_graph_summary,
+                                    final_data.get("trust_metrics"),
+                                    final_data.get("contradictions"),
+                                    final_data.get("research_metrics"),
+                                    final_data.get("claims"),
+                                    final_data.get("research_gaps"),
+                                    final_data.get("continuations"),
+                                    final_data.get("comparison"),
+                                    result.metadata.get("phases", []),
                 )
 
                 metrics = result.metadata.get("metrics", {})
@@ -886,16 +894,32 @@ async def get_research_status(session_id: str):
         session = await _run_in_executor(store.get_session, session_id)
         if session:
             result_data = await _run_in_executor(store.get_results, session_id)
+            persisted_status = (session.get("status", "unknown") or "unknown").lower()
+            api_status = "completed" if persisted_status == "complete" else persisted_status
+            # Return all stored data including trust metrics, claims, etc.
+            result_obj = None
+            if result_data:
+                evidence_summary = result_data.get("evidence_summary", {}) or {}
+                result_obj = {
+                    "report": result_data.get("report", ""),
+                    "sources": evidence_summary.get("sources", []),
+                    "metadata": result_data.get("task_graph_summary", {}),
+                    "trust_metrics": result_data.get("trust_metrics"),
+                    "contradictions": result_data.get("contradictions"),
+                    "research_metrics": result_data.get("research_metrics"),
+                    "claims": result_data.get("claims"),
+                    "research_gaps": result_data.get("research_gaps"),
+                    "continuations": result_data.get("continuations"),
+                    "comparison": result_data.get("comparison"),
+                }
+            
             return {
-                "status": session.get("status", "unknown"),
+                "status": api_status,
                 "query": session.get("query", ""),
                 "created_at": session.get("created_at"),
                 "logs": [],
-                "result": {
-                    "report": result_data.get("report", "") if result_data else None,
-                    "sources": (result_data.get("evidence_summary", {}) or {}).get("sources", []) if result_data else [],
-                    "metadata": result_data.get("task_graph_summary", {}) if result_data else {},
-                } if result_data else None,
+                "result": result_obj,
+                "phases": result_data.get("phases", []) if result_data else [],
             }
     except Exception as e:
         print(f"Firestore Fetch Error: {e}")
@@ -912,6 +936,45 @@ async def get_history(user_id: Optional[str] = Depends(verify_firebase_token)):
     except Exception as e:
         print(f"History Fetch Error: {e}")
         return []
+
+
+@app.delete("/api/history/{session_id}")
+async def delete_history_session(session_id: str, user_id: Optional[str] = Depends(verify_firebase_token)):
+    """Delete one chat session from active memory and Firestore."""
+    try:
+        # Remove from live in-memory cache if present
+        if session_id in active_sessions:
+            del active_sessions[session_id]
+
+        # Remove from Firestore (when available)
+        if _firestore_db is not None:
+            deleted = await _run_in_executor(store.delete_session, session_id)
+            if not deleted:
+                raise HTTPException(status_code=500, detail="Failed to delete session")
+
+        return {"ok": True, "session_id": session_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"History Delete Error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/history/reset")
+async def reset_history_storage(user_id: Optional[str] = Depends(verify_firebase_token)):
+    """Reset Firebase history storage (sessions, results, metrics)."""
+    try:
+        # Clear all active sessions in memory for a clean state
+        active_sessions.clear()
+
+        if _firestore_db is None:
+            return {"ok": True, "deleted_sessions": 0, "note": "Firestore unavailable; in-memory cache cleared"}
+
+        deleted_count = await _run_in_executor(store.reset_storage, user_id)
+        return {"ok": True, "deleted_sessions": deleted_count}
+    except Exception as e:
+        print(f"History Reset Error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/health")

@@ -45,8 +45,7 @@ class HierarchicalPlannerAgent(BaseAgent):
             context_manager: Optional context manager
             memory_api: Optional memory API for claim retrieval
         """
-        super().__init__(llm_client)
-        self.context_manager = context_manager
+        super().__init__(llm_client, context_manager)
         self.memory_api = memory_api
         self._system_prompt = None
     
@@ -99,6 +98,8 @@ class HierarchicalPlannerAgent(BaseAgent):
         search_task_ids = []
         extract_task_ids = []
         goals = self._decompose_into_goals(query, prefs, previous_summary, previous_messages)
+        self.log(f"Decomposed into {len(goals)} goals")
+        
         if quick_mode:
             goals = goals[:1]  # single layer focus
         else:
@@ -108,10 +109,13 @@ class HierarchicalPlannerAgent(BaseAgent):
         if previous_summary or previous_messages:
             goals = goals[:2]
         
+        self.log(f"After capping: {len(goals)} goals to expand")
+        
         # Expand each goal into tasks
         top_k = prefs.get("top_k", 5)
-        for goal in goals:
+        for i, goal in enumerate(goals):
             tasks = self._expand_goal(goal, query, top_k=top_k)
+            self.log(f"Goal {i+1} expanded to {len(tasks)} tasks")
             
             for task in tasks:
                 graph.add_node(task)
@@ -121,8 +125,12 @@ class HierarchicalPlannerAgent(BaseAgent):
         
         # Safety cap: if too many search tasks were generated, prune
         MAX_SEARCH_TASKS = 6 if not quick_mode else 2
+        self.log(f"Generated {len(search_task_ids)} search tasks (max: {MAX_SEARCH_TASKS})")
+        
         if len(search_task_ids) > MAX_SEARCH_TASKS:
             # Remove excess search nodes from graph
+            excess = search_task_ids[MAX_SEARCH_TASKS:]
+            self.log(f"Pruning {len(excess)} excess search tasks")
             excess = search_task_ids[MAX_SEARCH_TASKS:]
             for eid in excess:
                 graph.remove_node(eid)
@@ -261,6 +269,7 @@ JSON goals:"""
             
             # Parse response
             content = response.content.strip()
+            self.log(f"Goal decomposition LLM response length: {len(content)} chars")
             
             # Extract JSON from response
             if "```json" in content:
@@ -269,8 +278,11 @@ JSON goals:"""
                 content = content.split("```")[1].split("```")[0].strip()
             
             goals = json.loads(content)
+            self.log(f"Successfully parsed {len(goals)} goals from LLM")
             return goals
             
+        except json.JSONDecodeError as e:
+            self.log(f"Goal decomposition JSON parse failed: {e}, using defaults")
         except Exception as e:
             self.log(f"Goal decomposition failed: {e}, using defaults")
             
@@ -332,6 +344,8 @@ JSON goals:"""
         search_types = goal.get("search_types", ["web"])
         priority = goal.get("priority", 2)
         depth = goal.get("depth", "shallow")
+        
+        self.log(f"Expanding goal: focus='{focus[:50]}', search_types={search_types}, depth={depth}")
         
         # Calculate budget based on priority and depth
         base_budget = 5000 if depth == "shallow" else 10000

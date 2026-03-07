@@ -279,6 +279,14 @@ def save_results(
     report: str,
     evidence_summary: Optional[Dict[str, Any]] = None,
     task_graph_summary: Optional[Dict[str, Any]] = None,
+    trust_metrics: Optional[Dict[str, Any]] = None,
+    contradictions: Optional[List[Dict[str, Any]]] = None,
+    research_metrics: Optional[Dict[str, Any]] = None,
+    claims: Optional[List[Dict[str, Any]]] = None,
+    research_gaps: Optional[List[str]] = None,
+    continuations: Optional[List[str]] = None,
+    comparison: Optional[Dict[str, Any]] = None,
+    phases: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """
     Persist the final research output.
@@ -303,6 +311,25 @@ def save_results(
             "evidence_summary": guarded["evidence_summary"],
             "task_graph_summary": guarded["task_graph_summary"],
         }
+        
+        # Include all research analysis data
+        if trust_metrics:
+            payload["trust_metrics"] = trust_metrics
+        if contradictions:
+            payload["contradictions"] = contradictions
+        if research_metrics:
+            payload["research_metrics"] = research_metrics
+        if claims:
+            payload["claims"] = claims
+        if research_gaps:
+            payload["research_gaps"] = research_gaps
+        if continuations:
+            payload["continuations"] = continuations
+        if comparison:
+            payload["comparison"] = comparison
+        if phases:
+            payload["phases"] = phases
+        
         if report_data["report_overflow_path"]:
             payload["report_overflow_path"] = report_data["report_overflow_path"]
         if guarded["evidence_overflow_path"]:
@@ -454,3 +481,59 @@ def delete_session(session_id: str) -> bool:
     except Exception as exc:
         logger.error("Firestore delete_session failed for %s: %s", session_id, exc)
         return False
+
+
+def reset_storage(user_id: Optional[str] = None) -> int:
+    """
+    Delete all research data from Firestore.
+
+    If ``user_id`` is provided, only that user's sessions are deleted.
+    Associated ``research_results`` and ``research_metrics`` documents are
+    deleted by matching session IDs.
+
+    Returns:
+        Number of session documents deleted.
+    """
+    _require_db()
+    deleted_sessions = 0
+
+    try:
+        sessions_ref = db.collection("research_sessions")
+        if user_id:
+            sessions_ref = sessions_ref.where(filter=FieldFilter("user_id", "==", user_id))
+
+        session_docs = list(sessions_ref.stream())
+        if not session_docs:
+            return 0
+
+        # Firestore batch limit is 500 operations; keep a safety margin.
+        batch = db.batch()
+        op_count = 0
+
+        for doc in session_docs:
+            session_id = doc.id
+
+            batch.delete(db.collection("research_sessions").document(session_id))
+            op_count += 1
+
+            batch.delete(db.collection("research_results").document(session_id))
+            op_count += 1
+
+            batch.delete(db.collection("research_metrics").document(session_id))
+            op_count += 1
+
+            deleted_sessions += 1
+
+            if op_count >= 450:
+                batch.commit()
+                batch = db.batch()
+                op_count = 0
+
+        if op_count > 0:
+            batch.commit()
+
+        logger.info("Firestore reset_storage deleted %s sessions", deleted_sessions)
+        return deleted_sessions
+    except Exception as exc:
+        logger.error("Firestore reset_storage failed: %s", exc)
+        return 0

@@ -8,6 +8,7 @@ Provides a unified interface for all memory operations, coordinating:
 """
 
 import asyncio
+import hashlib
 import inspect
 import logging
 import os
@@ -23,6 +24,33 @@ from .qdrant_store import QdrantStore
 from ..core.firebase_client import run_in_firestore_executor as _fs_exec
 
 logger = logging.getLogger(__name__)
+
+
+class LocalEmbeddingService:
+    """Deterministic local embedding fallback for offline semantic memory."""
+
+    def __init__(self, dim: int = 384):
+        self.dim = max(8, int(dim))
+
+    def embed_sync(self, text: str) -> List[float]:
+        data = (text or "").encode("utf-8", errors="ignore")
+        if not data:
+            return [0.0] * self.dim
+
+        vec = [0.0] * self.dim
+        for i in range(self.dim):
+            digest = hashlib.blake2b(data + i.to_bytes(2, "little"), digest_size=8).digest()
+            val = int.from_bytes(digest, "little") / float(2**64 - 1)
+            vec[i] = (val * 2.0) - 1.0
+
+        # L2 normalize to keep cosine behavior stable.
+        norm = sum(v * v for v in vec) ** 0.5
+        if norm > 0:
+            vec = [v / norm for v in vec]
+        return vec
+
+    async def embed(self, text: str) -> List[float]:
+        return self.embed_sync(text)
 
 
 class MemoryAPI:
@@ -68,17 +96,38 @@ class MemoryAPI:
             )
         
         # Initialize Qdrant vector store for semantic memory
+        self.vector_store = None
         try:
             self.vector_store = QdrantStore()
             logger.info("Vector store initialized", extra={"component": "memory", "backend": "qdrant"})
-        except Exception as e:
-            self.vector_store = None
-            logger.error(
-                "Vector store initialization failed; semantic storage disabled",
+        except ImportError as e:
+            logger.warning(
+                "Qdrant client not installed; semantic storage disabled. "
+                "Install with: pip install qdrant-client",
                 extra={"component": "memory", "backend": "qdrant", "error": str(e)},
+            )
+        except Exception as e:
+            logger.warning(
+                "Vector store initialization failed; semantic storage disabled. "
+                "The system will continue without semantic memory features. "
+                "Error: %s",
+                str(e),
+                extra={"component": "memory", "backend": "qdrant"},
             )
         
         self.embedding_service = embedding_service
+
+        # Local fallback enables semantic memory when no external embedding provider is configured.
+        if self.embedding_service is None:
+            inferred_dim = 384
+            if self.vector_store is not None:
+                inferred_dim = int(getattr(self.vector_store, "embedding_dim", 384))
+            self.embedding_service = LocalEmbeddingService(dim=inferred_dim)
+            logger.info(
+                "Using LocalEmbeddingService fallback (dim=%s)",
+                inferred_dim,
+                extra={"component": "memory", "backend": "embedding"},
+            )
         
         # In-memory storage for transient per-run artefacts
         self._sessions: Dict[str, Session] = {}
