@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List, Literal
+from urllib.parse import urlparse
 import uuid
 import asyncio
 import os
@@ -75,7 +76,7 @@ async def verify_firebase_token(authorization: Optional[str] = Header(None)) -> 
 class ResearchRequest(BaseModel):
     query: str
     max_iterations: int = 3
-    search_provider: str = "tavily"
+    search_provider: str = "exa"
     session_id: Optional[str] = None
     mode: Optional[Literal["quick", "deep"]] = None  # legacy field
     # --- Part 2: Output Control Layer ---
@@ -537,6 +538,242 @@ def _extract_contradictions(evidence_graph: dict) -> list:
 
 
 # ---------------------------------------------------------------------------
+# Source Selection Reasoning & Dynamic Confidence Scoring
+# ---------------------------------------------------------------------------
+
+def _annotate_sources_with_reasoning(
+    sources: list,
+    evidence_graph: dict,
+    query: str,
+) -> tuple:
+    """Annotate each source with selection reasoning and split into selected/rejected.
+
+    For every source, computes: relevance_score, credibility_score,
+    reason_selected (or reason_rejected), used_in_claims, domain, claims_supported.
+
+    Returns:
+        (selected_sources, rejected_sources)
+    """
+    eg_edges_raw = (evidence_graph or {}).get("edges", {})
+    eg_edges = list(eg_edges_raw.values()) if isinstance(eg_edges_raw, dict) else (eg_edges_raw or [])
+
+    # Build source_id → claim count mapping from evidence edges
+    source_claim_count: Dict[str, int] = {}
+    for edge in eg_edges:
+        sid = edge.get("to_source_id", edge.get("source_id", ""))
+        if edge.get("relation") in ("supports", "mentions"):
+            source_claim_count[sid] = source_claim_count.get(sid, 0) + 1
+
+    seen_domains: set = set()
+    selected: list = []
+    rejected: list = []
+
+    for source in sources:
+        reliability = source.get("reliability_score") or 0.5
+        recommendation = source.get("recommendation") or "verify"
+        source_credibility = source.get("source_credibility") or "medium"
+        content_veracity = source.get("content_veracity") or "uncertain"
+        search_score = source.get("search_score") or 0
+
+        # --- relevance_score ---
+        if search_score and search_score > 0:
+            relevance_score = min(1.0, max(0.0, float(search_score)))
+        else:
+            veracity_map = {"verified": 0.9, "likely": 0.75, "uncertain": 0.55, "questionable": 0.3}
+            relevance_score = veracity_map.get(content_veracity, 0.55)
+
+        # --- credibility_score ---
+        cred_map = {"high": 0.85, "medium": 0.6, "low": 0.3}
+        credibility_score = round(cred_map.get(source_credibility, 0.5) * 0.4 + reliability * 0.6, 2)
+
+        # --- domain ---
+        url = source.get("url", "")
+        domain = ""
+        try:
+            domain = urlparse(url).netloc.replace("www.", "")
+        except Exception:
+            pass
+
+        # --- claims linkage ---
+        source_id = source.get("id", "")
+        claims_supported = source_claim_count.get(source_id, 0)
+        used_in_claims = claims_supported > 0
+
+        # --- duplicate check ---
+        is_duplicate = domain in seen_domains if domain else False
+        if domain:
+            seen_domains.add(domain)
+
+        # --- reasoning generation ---
+        if recommendation == "reject" or reliability < 0.35:
+            # Rejected source
+            reject_reasons: list = []
+            if reliability < 0.35:
+                reject_reasons.append("Low reliability score")
+            if credibility_score < 0.4:
+                reject_reasons.append("Weak source credibility")
+            if relevance_score < 0.4:
+                reject_reasons.append("Low relevance to query")
+            if is_duplicate:
+                reject_reasons.append("Duplicate domain — information already covered")
+            if not used_in_claims:
+                reject_reasons.append("No supporting claim evidence found")
+            for issue in (source.get("potential_issues") or [])[:2]:
+                if issue != "heuristic_only":
+                    reject_reasons.append(f"Flagged: {issue}")
+            if not reject_reasons:
+                reject_reasons.append("Did not meet quality threshold")
+
+            source["relevance_score"] = round(relevance_score, 2)
+            source["credibility_score"] = round(credibility_score, 2)
+            source["reason_selected"] = None
+            source["reason_rejected"] = "Rejected because:\n" + "\n".join(f"• {r}" for r in reject_reasons)
+            source["used_in_claims"] = used_in_claims
+            source["domain"] = domain
+            source["claims_supported"] = claims_supported
+            rejected.append(source)
+        else:
+            # Selected source
+            select_reasons: list = []
+            if relevance_score >= 0.7:
+                select_reasons.append("High topical relevance to query")
+            elif relevance_score >= 0.5:
+                select_reasons.append("Moderate relevance to query")
+
+            if credibility_score >= 0.7:
+                if ".edu" in domain:
+                    select_reasons.append("High domain credibility (.edu)")
+                elif ".gov" in domain:
+                    select_reasons.append("Government authority (.gov)")
+                elif "arxiv" in domain:
+                    select_reasons.append("Academic preprint source (arXiv)")
+                else:
+                    select_reasons.append("Strong domain authority")
+            elif credibility_score >= 0.5:
+                select_reasons.append("Acceptable domain credibility")
+
+            if claims_supported > 0:
+                select_reasons.append(f"Supports {claims_supported} extracted claim(s)")
+
+            if content_veracity in ("verified", "likely"):
+                select_reasons.append("Content assessed as factually sound")
+
+            if source_credibility == "high":
+                select_reasons.append("High source credibility rating")
+
+            if not select_reasons:
+                select_reasons.append("Met minimum quality threshold")
+
+            source["relevance_score"] = round(relevance_score, 2)
+            source["credibility_score"] = round(credibility_score, 2)
+            source["reason_selected"] = "Selected because:\n" + "\n".join(f"• {r}" for r in select_reasons)
+            source["reason_rejected"] = None
+            source["used_in_claims"] = used_in_claims
+            source["domain"] = domain
+            source["claims_supported"] = claims_supported
+            selected.append(source)
+
+    return selected, rejected
+
+
+def _compute_dynamic_confidence(
+    selected_sources: list,
+    rejected_sources: list,
+    evidence_graph: dict,
+    trust_metrics: dict,
+) -> dict:
+    """Compute dynamic research confidence using a weighted formula.
+
+    Formula:
+        confidence = (avg_claim_support × 0.4)
+                   + (source_diversity × 0.2)
+                   + (source_credibility × 0.2)
+                   + (contradiction_rate × −0.1)
+                   + (claim_coverage × 0.3)
+
+    Returns a dict with the final score plus a breakdown of each component.
+    """
+    eg_claims = (evidence_graph or {}).get("claims", {})
+    eg_edges_raw = (evidence_graph or {}).get("edges", {})
+    eg_edges = list(eg_edges_raw.values()) if isinstance(eg_edges_raw, dict) else (eg_edges_raw or [])
+
+    total_claims = len(eg_claims)
+    total_selected = len(selected_sources)
+
+    # 1. avg_claim_support — for each claim, supporting_sources / total_sources
+    claim_support_counts: Dict[str, int] = {}
+    for edge in eg_edges:
+        if edge.get("relation") == "supports":
+            cid = edge.get("from_claim_id", edge.get("claim_id", ""))
+            claim_support_counts[cid] = claim_support_counts.get(cid, 0) + 1
+
+    if total_claims > 0 and total_selected > 0:
+        per_claim = [claim_support_counts.get(cid, 0) / total_selected for cid in eg_claims]
+        avg_claim_support = sum(per_claim) / len(per_claim)
+    else:
+        avg_claim_support = 0.0
+
+    # 2. source_diversity — unique_domains / total_sources
+    all_sources = selected_sources + rejected_sources
+    domains: set = set()
+    for s in all_sources:
+        d = s.get("domain", "")
+        if not d:
+            try:
+                d = urlparse(s.get("url", "")).netloc.replace("www.", "")
+            except Exception:
+                pass
+        if d:
+            domains.add(d)
+    source_diversity = len(domains) / max(len(all_sources), 1)
+
+    # 3. source_credibility — average credibility_score of selected sources
+    cred_scores = [s.get("credibility_score", 0.5) for s in selected_sources]
+    source_credibility_avg = sum(cred_scores) / len(cred_scores) if cred_scores else 0.5
+
+    # 4. contradiction_rate — contradictions / total_claims
+    contradictions_found = trust_metrics.get("contradictions_found", 0)
+    contradiction_rate = contradictions_found / max(total_claims, 1)
+
+    # 5. claim_coverage — verified_claims / extracted_claims
+    verified = trust_metrics.get("claims_verified", 0)
+    claim_coverage = verified / max(total_claims, 1)
+
+    # Apply weighted formula
+    confidence = (
+        (avg_claim_support * 0.4)
+        + (source_diversity * 0.2)
+        + (source_credibility_avg * 0.2)
+        + (contradiction_rate * -0.1)
+        + (claim_coverage * 0.3)
+    )
+    confidence = round(max(0.0, min(1.0, confidence)), 3)
+
+    return {
+        "confidence_score": confidence,
+        "breakdown": {
+            "avg_claim_support": round(avg_claim_support, 3),
+            "source_diversity": round(source_diversity, 3),
+            "source_credibility": round(source_credibility_avg, 3),
+            "contradiction_rate": round(contradiction_rate, 3),
+            "claim_coverage": round(claim_coverage, 3),
+        },
+        "formula": (
+            "confidence = (avg_claim_support × 0.4) + (source_diversity × 0.2) "
+            "+ (source_credibility × 0.2) + (contradiction_rate × −0.1) "
+            "+ (claim_coverage × 0.3)"
+        ),
+        "weights": {
+            "avg_claim_support": 0.4,
+            "source_diversity": 0.2,
+            "source_credibility": 0.2,
+            "contradiction_penalty": -0.1,
+            "claim_coverage": 0.3,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # Background research task
 # ---------------------------------------------------------------------------
 
@@ -667,6 +904,24 @@ async def run_research_task_async(
         claims = _extract_claims(result.evidence_graph, result.sources)
         final_data["claims"] = claims
 
+        # 6d2. Source Selection Reasoning — annotate sources + split selected/rejected
+        selected_sources, rejected_sources = _annotate_sources_with_reasoning(
+            final_data["sources"], result.evidence_graph, query,
+        )
+        final_data["sources"] = selected_sources  # replace with annotated selected
+        final_data["rejected_sources"] = rejected_sources[:5]  # top 5 rejected
+
+        # 6d3. Dynamic Confidence Scoring — replace static confidence with computed value
+        dynamic_confidence = _compute_dynamic_confidence(
+            selected_sources, rejected_sources, result.evidence_graph, trust_metrics,
+        )
+        # Merge into trust_metrics so UI gets both the score and breakdown
+        trust_metrics["confidence_score"] = dynamic_confidence["confidence_score"]
+        trust_metrics["confidence_breakdown"] = dynamic_confidence["breakdown"]
+        trust_metrics["confidence_formula"] = dynamic_confidence["formula"]
+        trust_metrics["confidence_weights"] = dynamic_confidence["weights"]
+        final_data["trust_metrics"] = trust_metrics
+
         # 6e. Generate research gaps for honesty section
         research_gaps = _generate_research_gaps(result.evidence_graph, result.report)
         final_data["research_gaps"] = research_gaps
@@ -722,7 +977,8 @@ async def run_research_task_async(
         if _firestore_db is not None:
             try:
                 evidence_summary = {
-                    "sources": result.sources,
+                    "sources": final_data.get("sources", result.sources),
+                    "rejected_sources": final_data.get("rejected_sources", []),
                     "evidence_graph": result.evidence_graph,
                 }
                 task_graph_summary = result.task_graph
@@ -896,6 +1152,12 @@ async def get_research_status(session_id: str):
             result_data = await _run_in_executor(store.get_results, session_id)
             persisted_status = (session.get("status", "unknown") or "unknown").lower()
             api_status = "completed" if persisted_status == "complete" else persisted_status
+            # If session is stuck in "running" but results exist, treat as completed
+            if api_status == "running" and result_data and result_data.get("report"):
+                api_status = "completed"
+            # If session is stuck in "running" with no results, treat as failed
+            elif api_status in ("running", "pending") and not (result_data and result_data.get("report")):
+                api_status = "failed"
             # Return all stored data including trust metrics, claims, etc.
             result_obj = None
             if result_data:
@@ -903,6 +1165,7 @@ async def get_research_status(session_id: str):
                 result_obj = {
                     "report": result_data.get("report", ""),
                     "sources": evidence_summary.get("sources", []),
+                    "rejected_sources": evidence_summary.get("rejected_sources", []),
                     "metadata": result_data.get("task_graph_summary", {}),
                     "trust_metrics": result_data.get("trust_metrics"),
                     "contradictions": result_data.get("contradictions"),
