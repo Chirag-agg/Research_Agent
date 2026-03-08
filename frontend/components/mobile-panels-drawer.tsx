@@ -20,7 +20,8 @@ export function MobilePanelsDrawer({
   researchMetrics,
   isDeveloperMode,
   onContradictionClick,
-}: MobilePanelsDrawerProps) {
+  tokenMetrics,
+}: MobilePanelsDrawerProps & { tokenMetrics?: { prompt_tokens?: number; completion_tokens?: number; cost_estimate?: number; models_used?: Record<string, number> } }) {
   return (
     <Drawer>
       <DrawerTrigger asChild>
@@ -49,6 +50,35 @@ export function MobilePanelsDrawer({
                 metrics={researchMetrics}
                 isDeveloperMode={isDeveloperMode}
               />
+            )}
+            {tokenMetrics && (tokenMetrics.prompt_tokens || tokenMetrics.completion_tokens) && (
+              <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3">
+                <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Token Usage</p>
+                <div className="space-y-2">
+                  {tokenMetrics.prompt_tokens != null && (
+                    <div className="flex justify-between items-center">
+                      <span className="text-xs text-zinc-500">Prompt</span>
+                      <span className="text-sm font-mono text-zinc-200">{tokenMetrics.prompt_tokens.toLocaleString()}</span>
+                    </div>
+                  )}
+                  {tokenMetrics.completion_tokens != null && (
+                    <div className="flex justify-between items-center">
+                      <span className="text-xs text-zinc-500">Completion</span>
+                      <span className="text-sm font-mono text-zinc-200">{tokenMetrics.completion_tokens.toLocaleString()}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between items-center pt-1 border-t border-zinc-800">
+                    <span className="text-xs text-zinc-400 font-medium">Total</span>
+                    <span className="text-sm font-mono font-semibold text-zinc-100">{((tokenMetrics.prompt_tokens || 0) + (tokenMetrics.completion_tokens || 0)).toLocaleString()}</span>
+                  </div>
+                  {tokenMetrics.cost_estimate != null && tokenMetrics.cost_estimate > 0 && (
+                    <div className="flex justify-between items-center pt-1 border-t border-zinc-800">
+                      <span className="text-xs text-zinc-500">Est. Cost</span>
+                      <span className="text-sm font-mono text-emerald-400">${tokenMetrics.cost_estimate.toFixed(4)}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
             {!trustMetrics && !researchMetrics && (
               <p className="text-sm text-zinc-500 text-center py-8">

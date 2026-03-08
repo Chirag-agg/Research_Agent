@@ -27,6 +27,7 @@ import {
   PanelLeftClose,
   Trash2,
   RotateCcw,
+  ChevronDown,
 } from "lucide-react";
 import { ClaimExpander } from "@/components/claim-expander";
 import { SourceCard } from "@/components/source-card";
@@ -74,6 +75,7 @@ import type {
   ChallengeResult,
   ComparisonResult,
   SourceGenomeData,
+  SourceReasoning,
 } from "@/types/research";
 
 interface LogEntry {
@@ -188,6 +190,7 @@ function ResearchPageContent() {
   const [genomeOpen, setGenomeOpen] = useState(false);
   // Part 4: Evidence Graph
   const [showEvidenceGraph, setShowEvidenceGraph] = useState(false);
+  const [rejectedSources, setRejectedSources] = useState<SourceReasoning[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [constraints, setConstraints] = useState({
     dau: 10000,
@@ -292,6 +295,7 @@ function ResearchPageContent() {
             if (data.result?.research_gaps) setResearchGaps(data.result.research_gaps);
             if (data.result?.continuations) setContinuations(data.result.continuations);
             if (data.result?.comparison) setComparisonResult(data.result.comparison);
+            if (data.result?.rejected_sources) setRejectedSources(data.result.rejected_sources);
           } else if (data.status === "failed") {
             setIsProcessing(false);
             setResult(null);
@@ -339,6 +343,7 @@ function ResearchPageContent() {
               if (data.result?.research_gaps) setResearchGaps(data.result.research_gaps);
               if (data.result?.continuations) setContinuations(data.result.continuations);
               if (data.result?.comparison) setComparisonResult(data.result.comparison);
+              if (data.result?.rejected_sources) setRejectedSources(data.result.rejected_sources);
               clearInterval(interval);
               fetchHistory(); // Refresh sidebar
             } else if (data.status === "failed") {
@@ -378,6 +383,7 @@ function ResearchPageContent() {
     setContinuations([]);
     setChallengeResult(null);
     setComparisonResult(null);
+    setRejectedSources([]);
 
     const res = await fetch(`${API_URL}/api/research`, {
       method: "POST",
@@ -419,6 +425,7 @@ function ResearchPageContent() {
     setContinuations([]);
     setChallengeResult(null);
     setComparisonResult(null);
+    setRejectedSources([]);
     fetchHistory(); // Refresh history
   };
 
@@ -445,6 +452,7 @@ function ResearchPageContent() {
         setContinuations([]);
         setChallengeResult(null);
         setComparisonResult(null);
+        setRejectedSources([]);
         router.push("/research");
       }
 
@@ -476,6 +484,7 @@ function ResearchPageContent() {
       setContinuations([]);
       setChallengeResult(null);
       setComparisonResult(null);
+      setRejectedSources([]);
       router.push("/research");
 
       toast.success("Firebase history reset");
@@ -1073,6 +1082,42 @@ function ResearchPageContent() {
                         </div>
                       )}
 
+                      {/* Rejected Sources Panel */}
+                      {rejectedSources.length > 0 && (
+                        <details className="group">
+                          <summary className="flex items-center gap-2 cursor-pointer text-sm text-zinc-500 hover:text-zinc-300 transition-colors select-none">
+                            <AlertCircle className="h-3.5 w-3.5" />
+                            <span>{rejectedSources.length} source{rejectedSources.length !== 1 ? "s" : ""} not used</span>
+                            <ChevronDown className="h-3 w-3 ml-auto transition-transform group-open:rotate-180" />
+                          </summary>
+                          <div className="mt-3 space-y-2">
+                            {rejectedSources.map((src, i) => {
+                              let domain = src.domain || "";
+                              if (!domain) try { domain = new URL(src.url).hostname.replace("www.", ""); } catch { }
+                              const lines = (src.reason_rejected || "").split("\n").filter(Boolean);
+                              return (
+                                <div key={i} className="bg-black/30 border border-zinc-800/50 rounded-lg px-3 py-2.5 space-y-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[11px] text-zinc-400 truncate max-w-[180px]">{domain}</span>
+                                    <span className="text-[10px] text-zinc-600 ml-auto font-mono">
+                                      rel {src.relevance_score?.toFixed(2) ?? "—"} · cred {src.credibility_score?.toFixed(2) ?? "—"}
+                                    </span>
+                                  </div>
+                                  {src.title && <p className="text-[11px] text-zinc-300 line-clamp-1">{src.title}</p>}
+                                  <div className="space-y-0.5">
+                                    {lines.map((line, j) => (
+                                      <p key={j} className={cn("text-[10px] leading-relaxed", j === 0 ? "text-rose-400/80" : "text-zinc-500")}>
+                                        {line}
+                                      </p>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </details>
+                      )}
+
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <Card className="bg-zinc-900/20 border-zinc-800">
                           <CardHeader className="pb-2">
@@ -1273,6 +1318,48 @@ function ResearchPageContent() {
                     {researchMetrics && (
                       <MetricsPanel metrics={researchMetrics} isDeveloperMode={isDeveloperMode} />
                     )}
+                    {metrics && (metrics.prompt_tokens || metrics.completion_tokens || metrics.cost_estimate) && (
+                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3">
+                        <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Token Usage</p>
+                        <div className="space-y-2">
+                          {metrics.prompt_tokens != null && (
+                            <div className="flex justify-between items-center">
+                              <span className="text-xs text-zinc-500">Prompt</span>
+                              <span className="text-sm font-mono text-zinc-200">{metrics.prompt_tokens.toLocaleString()}</span>
+                            </div>
+                          )}
+                          {metrics.completion_tokens != null && (
+                            <div className="flex justify-between items-center">
+                              <span className="text-xs text-zinc-500">Completion</span>
+                              <span className="text-sm font-mono text-zinc-200">{metrics.completion_tokens.toLocaleString()}</span>
+                            </div>
+                          )}
+                          {(metrics.prompt_tokens || metrics.completion_tokens) && (
+                            <div className="flex justify-between items-center pt-1 border-t border-zinc-800">
+                              <span className="text-xs text-zinc-400 font-medium">Total</span>
+                              <span className="text-sm font-mono font-semibold text-zinc-100">{((metrics.prompt_tokens || 0) + (metrics.completion_tokens || 0)).toLocaleString()}</span>
+                            </div>
+                          )}
+                          {metrics.cost_estimate != null && metrics.cost_estimate > 0 && (
+                            <div className="flex justify-between items-center pt-1 border-t border-zinc-800">
+                              <span className="text-xs text-zinc-500">Est. Cost</span>
+                              <span className="text-sm font-mono text-emerald-400">${metrics.cost_estimate.toFixed(4)}</span>
+                            </div>
+                          )}
+                          {metrics.models_used && Object.keys(metrics.models_used).length > 0 && (
+                            <div className="pt-1 border-t border-zinc-800">
+                              <p className="text-[10px] text-zinc-500 mb-1">Models</p>
+                              {Object.entries(metrics.models_used).map(([model, count]) => (
+                                <div key={model} className="flex justify-between items-center">
+                                  <span className="text-[10px] text-zinc-500 truncate max-w-[140px]">{model}</span>
+                                  <span className="text-[10px] font-mono text-zinc-400">{String(count)} call{Number(count) !== 1 ? "s" : ""}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </aside>
               </div>
@@ -1281,6 +1368,7 @@ function ResearchPageContent() {
                 trustMetrics={trustMetrics}
                 researchMetrics={researchMetrics}
                 isDeveloperMode={isDeveloperMode}
+                tokenMetrics={metrics}
                 onContradictionClick={() =>
                   document.getElementById("contradictions-section")?.scrollIntoView({ behavior: "smooth" })
                 }

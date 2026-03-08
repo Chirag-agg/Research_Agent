@@ -17,6 +17,14 @@ export interface ResearchTimelineProps {
 
 // ── Trust panel types ────────────────────────────────────────────────────────
 
+export interface ConfidenceBreakdown {
+  avg_claim_support: number
+  source_diversity: number
+  source_credibility: number
+  contradiction_rate: number
+  claim_coverage: number
+}
+
 export interface TrustMetrics {
   sources_analyzed: number
   independent_domains: number
@@ -27,11 +35,34 @@ export interface TrustMetrics {
   methodology_score: number
   bias_risk: 'low' | 'medium' | 'high'
   source_independence_index: number
+  confidence_breakdown?: ConfidenceBreakdown
+  confidence_formula?: string
+  confidence_weights?: Record<string, number>
 }
 
 export interface TrustPanelProps {
   metrics: TrustMetrics
   onContradictionClick: () => void
+}
+
+// ── Source reasoning types ────────────────────────────────────────────────────
+
+export interface SourceReasoning {
+  url: string
+  title?: string
+  content?: string
+  domain: string
+  relevance_score: number
+  credibility_score: number
+  reliability_score?: number
+  reason_selected: string | null
+  reason_rejected: string | null
+  used_in_claims: boolean
+  claims_supported: number
+}
+
+export interface RejectedSourcesProps {
+  sources: SourceReasoning[]
 }
 
 // ── Contradiction types ──────────────────────────────────────────────────────
