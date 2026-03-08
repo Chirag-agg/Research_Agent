@@ -7,6 +7,7 @@ Uses LLM to identify, normalize, and score claims.
 
 import json
 import os
+import re
 from typing import Dict, Any, List, Optional
 
 from .base import BaseAgent, AgentResult
@@ -128,14 +129,7 @@ JSON claims:"""
             )
             
             content = response.content.strip()
-            
-            # Extract JSON
-            if "```json" in content:
-                content = content.split("```json")[1].split("```")[0].strip()
-            elif "```" in content:
-                content = content.split("```")[1].split("```")[0].strip()
-            
-            claims = json.loads(content)
+            claims = self._parse_claims_json(content)
             
             # Validate and normalize claims
             normalized = []
@@ -153,6 +147,38 @@ JSON claims:"""
         except Exception as e:
             self.log(f"Claim extraction failed: {e}")
             return []
+
+    def _parse_claims_json(self, raw_text: str) -> List[Dict[str, Any]]:
+        """Parse claims JSON robustly from LLM output."""
+        text = (raw_text or "").strip()
+
+        if "```json" in text:
+            text = text.split("```json", 1)[1]
+            text = text.split("```", 1)[0].strip()
+        elif "```" in text:
+            text = text.split("```", 1)[1]
+            text = text.split("```", 1)[0].strip()
+
+        # Fast path
+        try:
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            pass
+
+        # Fallback: extract first JSON array block from noisy text
+        match = re.search(r"\[.*\]", text, flags=re.DOTALL)
+        if match:
+            candidate = match.group(0).strip()
+            # Remove common trailing commas before closing braces/brackets
+            candidate = re.sub(r",\s*([}\]])", r"\1", candidate)
+            try:
+                parsed = json.loads(candidate)
+                return parsed if isinstance(parsed, list) else []
+            except Exception:
+                return []
+
+        return []
     
     def normalize_claim(self, claim_text: str) -> str:
         """
@@ -323,14 +349,31 @@ JSON claims:"""
         sources = input_data.get("sources", [])
         content = input_data.get("content", "")
         source_url = input_data.get("source_url", input_data.get("url", ""))
-        max_claims = input_data.get("max_claims", 10)
+        mode = input_data.get("mode", "quick")
+        # Scale max_claims by mode: deep/technical get more claims
+        default_max = 30 if mode in ("deep", "technical") else 10
+        max_claims = input_data.get("max_claims", default_max)
         
         try:
             if sources:
+                # Cap sources to avoid diluting claims across too many
+                MAX_SOURCES = 20
+                if len(sources) > MAX_SOURCES:
+                    # Prefer sources with content, sorted by reliability
+                    scored = sorted(
+                        sources,
+                        key=lambda s: float(s.get("reliability_score", s.get("score", 0.5))),
+                        reverse=True,
+                    )
+                    sources = scored[:MAX_SOURCES]
+                
+                # Ensure at least 2 claims per source (never 0)
+                max_claims_per_source = max(2, max_claims // max(1, len(sources)))
+                
                 # Batch extraction
                 claims = self.extract_claims_batch(
                     sources=sources,
-                    max_claims_per_source=max_claims // len(sources) if sources else max_claims,
+                    max_claims_per_source=max_claims_per_source,
                 )
             elif content:
                 # Single content extraction

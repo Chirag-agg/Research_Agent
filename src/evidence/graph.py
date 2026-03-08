@@ -414,6 +414,41 @@ class EvidenceGraph:
             "sources": {sid: s.to_dict() for sid, s in self._sources.items()},
             "edges": {eid: e.to_dict() for eid, e in self._edges.items()},
         }
+
+    def to_graph_json(self) -> Dict[str, Any]:
+        """
+        Serialize graph to D3-compatible { nodes, edges } format
+        for the Visual Evidence Graph frontend component.
+        """
+        nodes = []
+        edges = []
+
+        for cid, claim in self._claims.items():
+            nodes.append({
+                "id": cid,
+                "type": "claim",
+                "label": (claim.text[:80] + "…") if len(claim.text) > 80 else claim.text,
+                "confidence": round(claim.confidence, 2) if claim.confidence else 0.5,
+            })
+
+        for sid, source in self._sources.items():
+            nodes.append({
+                "id": sid,
+                "type": "source",
+                "label": source.title[:60] if source.title else (source.domain or source.url[:40]),
+                "reliability": round(source.reliability_score, 2) if source.reliability_score else 0.5,
+                "domain": source.domain or "",
+            })
+
+        for eid, edge in self._edges.items():
+            edges.append({
+                "source": edge.from_claim_id,
+                "target": edge.to_source_id,
+                "relation": edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation),
+                "strength": round(edge.strength, 2),
+            })
+
+        return {"nodes": nodes, "edges": edges}
     
     @classmethod
     def from_dict(cls, data: Dict[str, Any], storage=None) -> "EvidenceGraph":

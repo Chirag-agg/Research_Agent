@@ -6,11 +6,119 @@ Routes tasks to appropriate agents and manages execution flow.
 """
 
 import asyncio
+import time
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Type
 from concurrent.futures import ThreadPoolExecutor
 
 from .task_graph import TaskGraph, TaskNode, TaskType, TaskStatus, ModelTier
+
+
+# ── Phase tracking for transparency layer ─────────────────────────────────────
+
+TASK_TYPE_TO_PHASE = {
+    TaskType.SEARCH_WEB: "evidence_collection",
+    TaskType.SEARCH_ACADEMIC: "evidence_collection",
+    TaskType.SEARCH_TECHNICAL: "evidence_collection",
+    TaskType.SEARCH_CITATION: "evidence_collection",
+    TaskType.EXTRACT_CLAIMS: "claim_extraction",
+    TaskType.VALIDATE_CLAIMS: "validation",
+    TaskType.SYNTHESIZE_REPORT: "synthesis",
+    TaskType.REFLEXION: "reflexion",
+    TaskType.MERGE_EVIDENCE: "validation",
+    TaskType.DEDUPLICATE_CLAIMS: "claim_extraction",
+}
+
+PHASE_DEFINITIONS = [
+    ("planning", "Planning"),
+    ("evidence_collection", "Evidence Collection"),
+    ("claim_extraction", "Claim Extraction"),
+    ("validation", "Validation"),
+    ("synthesis", "Synthesis"),
+    ("reflexion", "Reflexion"),
+]
+
+
+def init_phases():
+    """Create the initial phases list with pending status."""
+    return [
+        {
+            "id": pid,
+            "label": label,
+            "status": "pending",
+            "started_at": None,
+            "completed_at": None,
+            "elapsed_seconds": None,
+            "log_entries": [],
+        }
+        for pid, label in PHASE_DEFINITIONS
+    ]
+
+
+def _sync_phases_from_graph(phases, task_graph):
+    """Update phase statuses based on task graph node states.
+
+    Uses actual node-level timestamps from TaskGraph.mark_running /
+    mark_complete so elapsed time is accurate even when an entire phase
+    completes within a single execution batch.
+    """
+    phase_nodes: dict = {}
+    for node in task_graph.nodes.values():
+        pid = TASK_TYPE_TO_PHASE.get(node.type)
+        if pid:
+            phase_nodes.setdefault(pid, []).append(node)
+
+    for phase in phases:
+        pid = phase["id"]
+        if pid in ("planning", "synthesis"):
+            continue  # Managed by the orchestrator
+        nodes = phase_nodes.get(pid, [])
+        if not nodes:
+            continue
+
+        any_running = any(n.status == TaskStatus.RUNNING for n in nodes)
+        all_done = all(
+            n.status in (TaskStatus.COMPLETE, TaskStatus.FAILED) for n in nodes
+        )
+        any_started = any(
+            n.status in (TaskStatus.RUNNING, TaskStatus.COMPLETE, TaskStatus.FAILED)
+            for n in nodes
+        )
+
+        if phase["status"] == "pending" and (any_running or any_started):
+            phase["status"] = "active"
+            # Use the earliest node start time for accurate timing
+            node_starts = [
+                n.started_at.timestamp()
+                for n in nodes
+                if n.started_at is not None
+            ]
+            phase["started_at"] = min(node_starts) if node_starts else time.time()
+
+        if phase["status"] == "active" and all_done:
+            phase["status"] = "complete"
+            # Use the latest node completion time
+            node_ends = [
+                n.completed_at.timestamp()
+                for n in nodes
+                if n.completed_at is not None
+            ]
+            phase["completed_at"] = max(node_ends) if node_ends else time.time()
+            if phase["started_at"]:
+                phase["elapsed_seconds"] = round(
+                    phase["completed_at"] - phase["started_at"], 1
+                )
+            completed = sum(1 for n in nodes if n.status == TaskStatus.COMPLETE)
+            failed = sum(1 for n in nodes if n.status == TaskStatus.FAILED)
+            # Build descriptive log entries
+            task_types = set(n.type.value for n in nodes)
+            phase["log_entries"].append(
+                f"Ran {len(nodes)} tasks: {', '.join(sorted(task_types))}"
+            )
+            phase["log_entries"].append(
+                f"Completed {completed}, failed {failed} "
+                f"in {phase['elapsed_seconds']}s"
+            )
 
 
 class TaskExecutor:
@@ -119,7 +227,10 @@ class TaskExecutor:
             input_data["findings"] = context.get("findings", [])
         
         if node.type in [TaskType.REFLEXION, TaskType.SYNTHESIZE_REPORT]:
-            input_data["findings"] = context.get("validated_findings", [])
+            input_data["findings"] = (
+                context.get("validated_findings", [])
+                or context.get("findings", [])
+            )
             input_data["claims"] = context.get("claims", [])
 
         if "mode" in context:
@@ -130,6 +241,22 @@ class TaskExecutor:
         
         return result
     
+    # Per-task timeout in seconds, keyed by TaskType
+    TASK_TIMEOUTS = {
+        TaskType.SEARCH_WEB: 45,
+        TaskType.SEARCH_ACADEMIC: 45,
+        TaskType.SEARCH_TECHNICAL: 45,
+        TaskType.SEARCH_CITATION: 45,
+        TaskType.EXTRACT_CLAIMS: 120,  # Deep mode processes up to 20 sources
+        TaskType.VALIDATE_CLAIMS: 90,
+        TaskType.MERGE_EVIDENCE: 10,
+        TaskType.DEDUPLICATE_CLAIMS: 10,
+        TaskType.REFLEXION: 45,
+        TaskType.SYNTHESIZE_REPORT: 90,
+        TaskType.SYNTHESIZE_SECTION: 60,
+        TaskType.REPLAN: 30,
+    }
+
     async def execute_node(
         self,
         node: TaskNode,
@@ -137,7 +264,7 @@ class TaskExecutor:
         context: Dict[str, Any],
     ) -> Any:
         """
-        Execute a node asynchronously.
+        Execute a node asynchronously with per-task timeout.
         
         Args:
             node: Task node
@@ -150,14 +277,19 @@ class TaskExecutor:
         # Mark as running
         task_graph.mark_running(node.id)
         
+        timeout = self.TASK_TIMEOUTS.get(node.type, 60)
+        
         try:
-            # Run in thread pool to avoid blocking
+            # Run in thread pool to avoid blocking, with timeout
             loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                self.executor,
-                self._execute_node_sync,
-                node,
-                context,
+            result = await asyncio.wait_for(
+                loop.run_in_executor(
+                    self.executor,
+                    self._execute_node_sync,
+                    node,
+                    context,
+                ),
+                timeout=timeout,
             )
             
             # Mark complete
@@ -167,6 +299,11 @@ class TaskExecutor:
             self._update_context(node, result, context)
             
             return result
+
+        except asyncio.TimeoutError:
+            print(f"⚠️ Task {node.id} ({node.type.value}) timed out after {timeout}s")
+            task_graph.mark_failed(node.id, f"Timeout after {timeout}s")
+            return None
             
         except Exception as e:
             # Mark failed
@@ -208,6 +345,7 @@ class TaskExecutor:
         self,
         task_graph: TaskGraph,
         initial_context: Optional[Dict[str, Any]] = None,
+        on_progress: Optional[callable] = None,
     ) -> Dict[str, Any]:
         """
         Execute a complete task graph.
@@ -230,6 +368,10 @@ class TaskExecutor:
             "claims": [],
         }
         
+        # Initialize phase tracking
+        if "phases" not in context:
+            context["phases"] = init_phases()
+
         max_iterations = 100  # Safety limit
         iteration = 0
         
@@ -251,6 +393,11 @@ class TaskExecutor:
             
             # Execute ready nodes in parallel
             await self.execute_nodes_parallel(ready, task_graph, context)
+            
+            # Sync phase statuses from task graph
+            _sync_phases_from_graph(context["phases"], task_graph)
+            if on_progress:
+                on_progress(context)
             
             # Check for reflexion result that may require replanning
             for node in ready:
@@ -336,9 +483,17 @@ class TaskExecutor:
         Merge evidence from multiple sources.
         
         Internal operation that doesn't need an agent.
+        Falls back to raw findings when validated_findings is empty
+        (e.g. validation node failed or was skipped).
         """
         findings = context.get("validated_findings", [])
+        if not findings:
+            findings = context.get("findings", [])
         claims = context.get("claims", [])
+        
+        # Also backfill validated_findings so downstream nodes see them
+        if findings and not context.get("validated_findings"):
+            context["validated_findings"] = findings
         
         return {
             "merged_findings": findings,

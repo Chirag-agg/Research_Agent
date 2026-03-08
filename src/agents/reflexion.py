@@ -43,11 +43,11 @@ class ReflexionAgent(BaseAgent):
     V2 Enhancement: Triggers replanning in hierarchical planner when significant gaps detected.
     """
     
-    MAX_ITERATIONS = 5  # Maximum reflexion loops to prevent infinite loops
+    MAX_ITERATIONS = 3  # Maximum reflexion loops to prevent infinite loops
     
-    # Thresholds for replanning decision
-    REPLAN_GAP_THRESHOLD = 2      # Number of gaps that trigger replan
-    REPLAN_QUALITY_THRESHOLD = 0.5  # Quality below this triggers replan
+    # Thresholds for replanning decision — raised to prevent aggressive loops
+    REPLAN_GAP_THRESHOLD = 4      # Number of gaps that trigger replan
+    REPLAN_QUALITY_THRESHOLD = 0.3  # Quality below this triggers replan
     
     def __init__(
         self,
@@ -193,6 +193,10 @@ Be practical: if we're at iteration {current_iteration}, consider whether additi
         if current_iteration >= self.MAX_ITERATIONS - 1:
             return False
         
+        # Don't replan on first iteration to avoid cascading cycles
+        if current_iteration == 0:
+            return False
+        
         knowledge_gaps = critique.get("knowledge_gaps", [])
         quality_issues = critique.get("quality_issues", [])
         overall_quality = critique.get("overall_quality", 0.5)
@@ -207,10 +211,9 @@ Be practical: if we're at iteration {current_iteration}, consider whether additi
         # Coverage is minimal or none
         poor_coverage = query_coverage in ["minimal", "none"]
         
-        # Has both gaps and quality issues
-        has_multiple_issues = len(knowledge_gaps) > 0 and len(quality_issues) > 0
-        
-        return has_significant_gaps or low_quality or poor_coverage or has_multiple_issues
+        # Only replan on severe quality issues — removed "has_multiple_issues"
+        # which triggered on nearly every query
+        return has_significant_gaps or low_quality or poor_coverage
     
     def generate_refined_queries(
         self,
@@ -248,6 +251,7 @@ Respond with JSON array: ["query 1", "query 2", ...]
         
         response = self.llm.chat(
             messages=[{"role": "user", "content": refine_prompt}],
+            model="fast",
             system_prompt=self.SYSTEM_PROMPT,
             temperature=0.5,
         )

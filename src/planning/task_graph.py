@@ -6,6 +6,7 @@ Data structures for hierarchical task planning:
 - TaskGraph: DAG of tasks with dependencies
 """
 
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -208,6 +209,7 @@ class TaskGraph:
         }
         self.created_at = datetime.now()
         self.updated_at = datetime.now()
+        self._wall_clock_start: Optional[float] = None  # set on first execution
     
     def add_node(self, node: TaskNode) -> str:
         """
@@ -282,11 +284,12 @@ class TaskGraph:
         
         for node in self.nodes.values():
             if node.status in [TaskStatus.PENDING, TaskStatus.READY]:
-                deps_complete = all(
-                    self.nodes.get(dep_id, TaskNode()).status == TaskStatus.COMPLETE
+                deps_satisfied = all(
+                    self.nodes.get(dep_id, TaskNode()).status
+                    in (TaskStatus.COMPLETE, TaskStatus.FAILED)
                     for dep_id in node.dependencies
                 )
-                if deps_complete:
+                if deps_satisfied:
                     node.status = TaskStatus.READY
                     ready.append(node)
         
@@ -312,6 +315,10 @@ class TaskGraph:
         """Mark a node as running."""
         if node_id not in self.nodes:
             return False
+        
+        # Record wall-clock start on the very first task execution
+        if self._wall_clock_start is None:
+            self._wall_clock_start = time.time()
         
         self.nodes[node_id].status = TaskStatus.RUNNING
         self.nodes[node_id].started_at = datetime.now()
@@ -374,6 +381,12 @@ class TaskGraph:
         else:
             node.status = TaskStatus.FAILED
         
+        # Propagate to dependent nodes so they can become READY
+        # (get_ready_nodes treats FAILED deps as satisfied)
+        for other_id, other_node in self.nodes.items():
+            if node_id in other_node.dependencies:
+                self._update_node_status(other_id)
+        
         self.updated_at = datetime.now()
         return True
     
@@ -388,12 +401,13 @@ class TaskGraph:
                           TaskStatus.FAILED, TaskStatus.SKIPPED]:
             return
         
-        deps_complete = all(
-            self.nodes.get(dep_id, TaskNode()).status == TaskStatus.COMPLETE
+        deps_satisfied = all(
+            self.nodes.get(dep_id, TaskNode()).status
+            in (TaskStatus.COMPLETE, TaskStatus.FAILED)
             for dep_id in node.dependencies
         )
         
-        if deps_complete:
+        if deps_satisfied:
             node.status = TaskStatus.READY
         else:
             node.status = TaskStatus.PENDING
@@ -460,8 +474,14 @@ class TaskGraph:
         if self.current_iteration >= criteria.max_iterations:
             return True, f"Max iterations ({criteria.max_iterations}) reached"
         
-        # Time limit
-        if self.metrics["total_time_ms"] >= criteria.max_time_ms:
+        # Time limit — use wall-clock time, not cumulative task time.
+        # Cumulative time counts parallel tasks individually, so a batch
+        # of 10 parallel 30-second tasks already registers 300 000 ms.
+        if self._wall_clock_start is not None:
+            elapsed_wall = (time.time() - self._wall_clock_start) * 1000
+        else:
+            elapsed_wall = self.metrics["total_time_ms"]
+        if elapsed_wall >= criteria.max_time_ms:
             return True, f"Time limit ({criteria.max_time_ms}ms) exceeded"
         
         # All tasks complete

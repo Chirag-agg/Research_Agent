@@ -109,6 +109,7 @@ Evaluate and respond with JSON:
         
         response = self.llm.chat(
             messages=[{"role": "user", "content": validation_prompt}],
+            model="fast",
             system_prompt=self.system_prompt,
             temperature=0.2,  # Low temperature for consistent scoring
         )
@@ -138,52 +139,18 @@ Evaluate and respond with JSON:
         validation: Dict[str, Any],
     ) -> None:
         """
-        V2: Add evidence edges to the evidence graph.
-        
-        Links validated claims to their source with appropriate relations.
-        
-        Args:
-            finding: The validated finding
-            validation: Validation result with claims
+        V2: Store validated claims in the finding dict.
+
+        Edge creation is deferred to ``_build_evidence_graph`` in main.py
+        because graph-level source IDs are not assigned until after the
+        executor finishes.  We only record key_claims / unsupported_claims
+        inside the finding so the downstream builder can create proper
+        Claim nodes with UUID identifiers and link them via URL matching.
         """
-        if not self.evidence_graph or not HAS_V2:
-            return
-        
-        source_id = finding.get("source_id", finding.get("id", ""))
-        reliability = validation.get("reliability_score", 0.5)
-        
-        # Process key claims - they get supporting edges
-        for claim_text in validation.get("key_claims", []):
-            # Add as supporting evidence based on reliability
-            relation = (
-                EvidenceRelation.SUPPORTS
-                if reliability > 0.6
-                else EvidenceRelation.MENTIONS
-            )
-            
-            # Find or create claim in graph
-            # For now, we use the claim text as a pseudo-ID
-            claim_id = claim_text[:100].replace(" ", "_").lower()
-            
-            self.evidence_graph.add_evidence(
-                claim_id=claim_id,
-                source_id=source_id,
-                relation=relation,
-                strength=reliability,
-                validation_notes=validation.get("validation_notes", ""),
-            )
-        
-        # Process unsupported claims - they get mentions relation
-        for claim_text in validation.get("unsupported_claims", []):
-            claim_id = claim_text[:100].replace(" ", "_").lower()
-            
-            self.evidence_graph.add_evidence(
-                claim_id=claim_id,
-                source_id=source_id,
-                relation=EvidenceRelation.MENTIONS,
-                strength=0.3,  # Low strength for unsupported
-                validation_notes="Unsupported claim",
-            )
+        # Nothing to do — the validation dict (which already contains
+        # key_claims and unsupported_claims) is merged into the finding
+        # by validate_batch.  _build_evidence_graph reads it from there.
+        pass
     
     def _heuristic_validation(self, finding: Dict[str, Any]) -> Dict[str, Any]:
         """Fallback heuristic-based validation when LLM parsing fails."""
@@ -223,6 +190,7 @@ Evaluate and respond with JSON:
         self,
         findings: List[Dict[str, Any]],
         use_llm: bool = False,  # Default to heuristics for speed
+        max_llm_validations: int = 8,  # Cap LLM calls to prevent slowness
     ) -> List[Dict[str, Any]]:
         """
         Validate a batch of findings.
@@ -230,15 +198,18 @@ Evaluate and respond with JSON:
         Args:
             findings: List of findings to validate
             use_llm: If True, use LLM for validation (slower but more accurate)
+            max_llm_validations: Max number of findings to validate with LLM
             
         Returns:
             List of validated findings with scores
         """
         validated = []
+        llm_count = 0
         for finding in findings:
-            # Use fast heuristic validation by default
-            if use_llm:
+            # Use LLM validation for first N findings, heuristics for the rest
+            if use_llm and llm_count < max_llm_validations:
                 validation = self.validate_finding(finding)
+                llm_count += 1
             else:
                 validation = self._heuristic_validation(finding)
             
@@ -304,6 +275,7 @@ Respond with JSON:
         
         response = self.llm.chat(
             messages=[{"role": "user", "content": cross_check_prompt}],
+            model="fast",
             system_prompt=self.system_prompt,
             temperature=0.2,
         )
@@ -338,9 +310,11 @@ Respond with JSON:
             )
         
         try:
-            # Validate all findings (using fast heuristics by default)
-            self.log(f"Validating {len(findings)} findings")
-            validated = self.validate_batch(findings)
+            # Use LLM-based validation in deep mode for real verification
+            mode = input_data.get("mode", "deep")
+            use_llm = mode != "quick"
+            self.log(f"Validating {len(findings)} findings (llm={use_llm}, mode={mode})")
+            validated = self.validate_batch(findings, use_llm=use_llm)
             
             # Skip cross-validation for speed (can be enabled later)
             cross_validation = {"consistent": True, "conflicts": [], "summary": "Skipped for performance"}

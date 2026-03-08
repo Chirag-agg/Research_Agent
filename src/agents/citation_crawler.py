@@ -136,6 +136,7 @@ JSON citations:"""
                     {"role": "system", "content": "You extract academic citations from text. Return valid JSON only."},
                     {"role": "user", "content": prompt}
                 ],
+                model="fast",
                 temperature=0.1,
                 max_tokens=2000,
             )

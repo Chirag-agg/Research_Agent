@@ -105,6 +105,7 @@ Return as JSON array: ["query1", "query2", ...]"""
                     {"role": "system", "content": "Generate query expansions for semantic search."},
                     {"role": "user", "content": prompt}
                 ],
+                model="fast",
                 temperature=0.5,
                 max_tokens=500,
             )

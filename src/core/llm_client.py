@@ -1,7 +1,9 @@
 """
-Together AI & Gemini LLM Client for Deep Research Agent
+Cerebras-First LLM Client for Deep Research Agent
 
-Provides a unified interface for LLM inference using either Together AI or Google Gemini.
+Provides a unified interface for LLM inference.
+Primary provider: Cerebras (gpt-oss-120b).
+Fallback providers: Google Gemini, OpenRouter, Together AI.
 Supports multiple models with automatic fallback and token tracking.
 """
 
@@ -51,33 +53,29 @@ class LLMClient:
     V2 Enhancement: Adaptive model routing based on task type and budget.
     """
     
-    # Available models
+    # Available models — Cerebras gpt-oss-120b everywhere
     MODELS = {
-        "default": "gemma-3-27b-it",
-        "fast": "gemma-3-27b-it",
-        "reasoning": "gemma-3-27b-it",
-        "gemini-flash": "gemma-3-27b-it",
-        "gemini-pro": "gemma-3-27b-it",
+        "default": "gpt-oss-120b",
+        "fast": "gpt-oss-120b",
+        "reasoning": "gpt-oss-120b",
     }
     
-    # V2: Model tiers for adaptive routing
-    # All tiers map to gemma-3-27b-it per user request
+    # V2: Model tiers for adaptive routing (all gpt-oss-120b)
     MODEL_TIERS = {
-        "small": ["gemma-3-27b-it"],
-        "medium": ["gemma-3-27b-it"],
-        "large": ["gemma-3-27b-it"],
+        "small": ["gpt-oss-120b"],
+        "medium": ["gpt-oss-120b"],
+        "large": ["gpt-oss-120b"],
     }
     
     # V2: Task type to model tier mapping
-    # All tasks will eventually route to the single available model in the tiers
     TASK_ROUTING = {
         "sanitize": "small",
-        "claim_extract": "small",
         "search_format": "small",
+        "citation_parse": "small",
         "validate": "medium",
-        "citation_parse": "medium",
-        "reflexion": "medium",
         "decomposition": "medium",
+        "claim_extract": "large",
+        "reflexion": "large",
         "synthesize": "large",
         "final_report": "large",
     }
@@ -93,43 +91,46 @@ class LLMClient:
         self.provider = None
         self.client = None
         self.model_usage_breakdown: Dict[str, int] = {}
+        self.model_call_count: Dict[str, int] = {}
         
         # V2: Budget tracking per task
         self._task_budgets: Dict[str, int] = {}  # task_id -> remaining_budget_ms
         self._task_token_usage: Dict[str, int] = {}  # task_id -> tokens used
         
-        # Checking for model overrides from env vars (e.g., from Modal secrets)
-        default_model = os.getenv("DEFAULT_MODEL", "gemma-3-27b-it")
-        fast_model = os.getenv("FAST_MODEL", "gemma-3-27b-it") # Use fast model if available or fallback
+        # Checking for model overrides from env vars
+        default_model = os.getenv("DEFAULT_MODEL", "gpt-oss-120b")
+        fast_model = os.getenv("FAST_MODEL", "gpt-oss-120b")
         
         self.MODELS["default"] = default_model
         self.MODELS["fast"] = fast_model
-        self.MODELS["reasoning"] = default_model  # Default to reasoning with the strong model
+        self.MODELS["reasoning"] = default_model
 
-        # 0. Try Google Gemini (Preferred per user request)
-        self.google_key = os.getenv("GEMINI_API_KEY")
-        if self.google_key:
-            self.provider = "google"
-            self.MODELS["default"] = "gemma-3-27b-it"
-            print(f"Using Google Gemini provider with key: {self.google_key[:10]}...")
-            return
-
-        # 0b. Try Cerebras
+        # 0. Try Cerebras FIRST (Primary provider)
         self.cerebras_key = os.getenv("CEREBRAS_API_KEY")
         if self.cerebras_key:
             self.provider = "cerebras"
-            # Cerebras supports two chat models; set routing accordingly
             self.MODELS = {
                 "default": "gpt-oss-120b",
-                "fast": "llama3.1-8b",
+                "fast": "gpt-oss-120b",
                 "reasoning": "gpt-oss-120b",
             }
             self.MODEL_TIERS = {
-                "small": ["llama3.1-8b"],
+                "small": ["gpt-oss-120b"],
                 "medium": ["gpt-oss-120b"],
                 "large": ["gpt-oss-120b"],
             }
-            print("Using Cerebras provider")
+            # Store fallback Gemini key for automatic failover on 429
+            self.google_key = os.getenv("GEMINI_API_KEY") or ""
+            print("Using Cerebras provider (gpt-oss-120b)")
+            return
+
+        # 1. Fallback: Try Google Gemini
+        self.google_key = os.getenv("GEMINI_API_KEY")
+        if self.google_key:
+            self.provider = "google"
+            self.MODELS["default"] = "gemini-2.0-flash"
+            self.MODELS["fast"] = "gemini-2.0-flash"
+            print(f"Using Google Gemini provider (fallback)")
             return
 
         # 1. Try OpenRouter (Secondary)
@@ -189,7 +190,16 @@ class LLMClient:
         elif self.provider == "google":
             resp = self._chat_google(messages, model_name, temperature, max_tokens, system_prompt)
         elif self.provider == "cerebras":
-            resp = self._chat_cerebras(messages, model_name, temperature, max_tokens, system_prompt)
+            try:
+                resp = self._chat_cerebras(messages, model_name, temperature, max_tokens, system_prompt)
+            except Exception as e:
+                error_msg = str(e)
+                # Auto-fallback to Gemini on persistent 429 (rate limit)
+                if "429" in error_msg and getattr(self, "google_key", "") and self.google_key not in ("", "..."):
+                    print(f"[LLM] Cerebras rate-limited, falling back to Google Gemini")
+                    resp = self._chat_google(messages, "gemini-2.0-flash", temperature, max_tokens, system_prompt)
+                else:
+                    raise
         else:
             raise ValueError(f"Unknown provider: {self.provider}")
 
@@ -270,19 +280,18 @@ class LLMClient:
             finish_reason=response.choices[0].finish_reason,
         )
     
+    def _estimate_tokens(self, messages, system_prompt) -> int:
+        """Rough token estimate: ~4 chars per token."""
+        total_chars = len(system_prompt or "")
+        for msg in messages:
+            total_chars += len(msg.get("content", ""))
+        return max(total_chars // 4, 100)
+    
     def _chat_google(self, messages, model_name, temperature, max_tokens, system_prompt) -> LLMResponse:
-        """Execute chat via Google Gemini REST API."""
-        # STRICT ENFORCEMENT: Always use gemma-3-27b-it if user didn't explicitly ask for something else
-        # Even if they did, per user instruction we prioritize gemma-3-27b-it for now, or at least fallback to it.
-        
-        # We'll just force the model name if it's one of our internal keys or aliases
-        # If it's a raw google model name passed by other means, we might respect it, but 
-        # given the aggressive 429s and user request, we default aggressively.
-        
-        if "gemma" not in model_name:
-             model_name = "gemma-3-27b-it"
-        elif "gemma-3-27b" in model_name and "it" not in model_name:
-             model_name = "gemma-3-27b-it"
+        """Execute chat via Google Gemini REST API (fallback provider)."""
+        # Resolve model aliases
+        if model_name in ("default", "reasoning", "fast", "gpt-oss-120b"):
+            model_name = "gemini-2.0-flash"
 
         # Ensure no double prefix
         msg_model = model_name.replace("models/", "")
@@ -290,9 +299,8 @@ class LLMClient:
         
         # Prepare contents
         contents = []
-        system_instruction_supported = "gemini" in model_name and "flash" in model_name # Only Gemini Flash/Pro robustly support it via API field
+        system_instruction_supported = "gemini" in model_name and "flash" in model_name
         
-        # If model doesn't support systemInstruction (like Gemma), we prepend it
         effective_system_prompt = system_prompt if system_instruction_supported else None
         prepend_system_prompt = system_prompt if not system_instruction_supported else None
 
@@ -303,17 +311,15 @@ class LLMClient:
                 
             text = msg["content"]
             
-            # Prepend system prompt to the first user message if needed
             if prepend_system_prompt and role == "user":
                 text = f"{prepend_system_prompt}\n\n{text}"
-                prepend_system_prompt = None # Only prepend once
+                prepend_system_prompt = None
                 
             contents.append({
                 "role": role,
                 "parts": [{"text": text}]
             })
             
-        # Handle case where system prompt remains but no user message found (edge case)
         if prepend_system_prompt:
              contents.insert(0, {
                  "role": "user",
@@ -333,47 +339,73 @@ class LLMClient:
                  "parts": [{"text": effective_system_prompt}]
              }
         
-        try:
-            response = requests.post(url, json=payload, headers={"Content-Type": "application/json"})
-            response.raise_for_status()
-            data = response.json()
-            
-            # Parse response
-            # Candidates -> content -> parts -> text
+        max_retries = 3
+        for attempt in range(max_retries):
             try:
-                content = data["candidates"][0]["content"]["parts"][0]["text"]
-                finish_reason = data["candidates"][0].get("finishReason", "stop")
+                response = requests.post(url, json=payload, headers={"Content-Type": "application/json"})
                 
-                usage_meta = data.get("usageMetadata", {})
-                usage = {
-                    "prompt_tokens": usage_meta.get("promptTokenCount", 0),
-                    "completion_tokens": usage_meta.get("candidatesTokenCount", 0),
-                    "total_tokens": usage_meta.get("totalTokenCount", 0),
-                }
-                self._record_usage(usage)
+                # Handle rate limiting with automatic retry
+                if response.status_code == 429:
+                    if attempt < max_retries - 1:
+                        # Parse retry delay from response or use exponential backoff
+                        wait_time = (attempt + 1) * 15  # 15s, 30s, 45s
+                        try:
+                            err_data = response.json()
+                            details = err_data.get("error", {}).get("details", [])
+                            for d in details:
+                                if d.get("@type", "").endswith("RetryInfo"):
+                                    delay_str = d.get("retryDelay", "")
+                                    if delay_str:
+                                        wait_time = int(float(delay_str.replace("s", ""))) + 1
+                        except Exception:
+                            pass
+                        print(f"[LLM] Rate limited (429). Retrying in {wait_time}s (attempt {attempt+1}/{max_retries})...")
+                        time.sleep(wait_time)
+                        continue
                 
-                return LLMResponse(
-                    content=content,
-                    model=model_name,
-                    usage=usage,
-                    finish_reason=finish_reason,
-                )
-            except (KeyError, IndexError) as e:
-                # Handle cases where safety blocks content
-                if "candidates" in data and not data["candidates"][0].get("content"):
-                    finish_reason = data["candidates"][0].get("finishReason", "unknown")
-                    raise Exception(f"Gemini blocked content. Reason: {finish_reason}")
-                raise Exception(f"Failed to parse Gemini response: {data}")
+                response.raise_for_status()
+                data = response.json()
                 
-        except Exception as e:
-            error_msg = str(e)
-            response_obj = getattr(e, "response", None)
-            if response_obj is not None:
+                # Parse response
                 try:
-                    error_msg += f". Details: {response_obj.text}"
-                except Exception:
-                    pass
-            raise Exception(f"Gemini API Error: {error_msg}")
+                    content = data["candidates"][0]["content"]["parts"][0]["text"]
+                    finish_reason = data["candidates"][0].get("finishReason", "stop")
+                    
+                    usage_meta = data.get("usageMetadata", {})
+                    usage = {
+                        "prompt_tokens": usage_meta.get("promptTokenCount", 0),
+                        "completion_tokens": usage_meta.get("candidatesTokenCount", 0),
+                        "total_tokens": usage_meta.get("totalTokenCount", 0),
+                    }
+                    self._record_usage(usage)
+                    
+                    return LLMResponse(
+                        content=content,
+                        model=model_name,
+                        usage=usage,
+                        finish_reason=finish_reason,
+                    )
+                except (KeyError, IndexError) as e:
+                    # Handle cases where safety blocks content
+                    if "candidates" in data and not data["candidates"][0].get("content"):
+                        finish_reason = data["candidates"][0].get("finishReason", "unknown")
+                        raise Exception(f"Gemini blocked content. Reason: {finish_reason}")
+                    raise Exception(f"Failed to parse Gemini response: {data}")
+                    
+            except Exception as e:
+                error_msg = str(e)
+                response_obj = getattr(e, "response", None)
+                if response_obj is not None:
+                    try:
+                        error_msg += f". Details: {response_obj.text}"
+                    except Exception:
+                        pass
+                if attempt < max_retries - 1 and "429" in error_msg:
+                    time.sleep((attempt + 1) * 15)
+                    continue
+                raise Exception(f"Gemini API Error: {error_msg}")
+        
+        raise Exception("Gemini API Error: Max retries exceeded due to rate limiting")
 
     def _run_coroutine_sync(self, coro):
         """Run an async coroutine from sync code, even if an event loop is already running."""
@@ -403,27 +435,40 @@ class LLMClient:
         return result.get("value")
 
     def _chat_cerebras(self, messages, model_name, temperature, max_tokens, system_prompt) -> LLMResponse:
-        """Execute chat via Cerebras using async HTTPX client with OpenAI-compatible schema."""
+        """Execute chat via Cerebras using async HTTPX client with OpenAI-compatible schema.
+        Includes retry with exponential backoff for 429/5xx errors."""
         if system_prompt and messages and messages[0].get("role") != "system":
             messages = [{"role": "system", "content": system_prompt}] + messages
 
-        try:
-            result = self._run_coroutine_sync(
-                self._cerebras_call(messages=messages, model=model_name)
-            )
-            if not result:
-                raise Exception("Empty response from Cerebras call")
-            content, usage, finish_reason = result
-        except Exception as e:
-            raise Exception(f"Cerebras API Error: {e}")
-
-        self._record_usage(usage)
-        return LLMResponse(
-            content=content,
-            model=model_name,
-            usage=usage,
-            finish_reason=finish_reason,
-        )
+        max_retries = 6
+        last_error = None
+        for attempt in range(max_retries):
+            try:
+                result = self._run_coroutine_sync(
+                    self._cerebras_call(messages=messages, model=model_name, temperature=temperature, max_tokens=max_tokens)
+                )
+                if not result:
+                    raise Exception("Empty response from Cerebras call")
+                content, usage, finish_reason = result
+                self._record_usage(usage)
+                return LLMResponse(
+                    content=content,
+                    model=model_name,
+                    usage=usage,
+                    finish_reason=finish_reason,
+                )
+            except Exception as e:
+                last_error = e
+                error_msg = str(e)
+                # Retry on rate limit (429) or server errors (5xx)
+                if attempt < max_retries - 1 and ("429" in error_msg or "HTTP 5" in error_msg or "Request failed" in error_msg):
+                    wait_time = min((attempt + 1) * 3, 15)  # 3s, 6s, 9s, 12s, 15s
+                    print(f"[LLM] Cerebras error: {error_msg[:100]}. Retrying in {wait_time}s (attempt {attempt+1}/{max_retries})...")
+                    time.sleep(wait_time)
+                    continue
+                raise Exception(f"Cerebras API Error: {e}")
+        
+        raise Exception(f"Cerebras API Error: Max retries exceeded. Last error: {last_error}")
 
     def _record_usage(self, usage: Dict[str, int]) -> None:
         """Track usage totals and per-provider breakdown."""
@@ -437,8 +482,9 @@ class LLMClient:
 
         provider = self.provider or "unknown"
         self.model_usage_breakdown[provider] = self.model_usage_breakdown.get(provider, 0) + total_tokens
+        self.model_call_count[provider] = self.model_call_count.get(provider, 0) + 1
 
-    async def _cerebras_call(self, messages: List[Dict[str, Any]], model: str) -> Tuple[str, Dict[str, int], str]:
+    async def _cerebras_call(self, messages: List[Dict[str, Any]], model: str, temperature: float = 0.7, max_tokens: int = 8192) -> Tuple[str, Dict[str, int], str]:
         """Async Cerebras call using httpx; returns content, usage, finish_reason."""
         url = "https://api.cerebras.ai/v1/chat/completions"
         headers = {
@@ -448,11 +494,12 @@ class LLMClient:
         payload = {
             "model": model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
         }
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=120.0) as client:
                 response = await client.post(url, headers=headers, json=payload)
                 response.raise_for_status()
         except httpx.HTTPStatusError as e:
@@ -665,6 +712,28 @@ class LLMClient:
         text = user_msgs[0] if user_msgs else " ".join([m.get("content", "") for m in messages])
         return self.estimate_complexity(text)
 
+    def generate(
+        self,
+        prompt: str,
+        task_type: str = "default",
+        temperature: float = 0.7,
+        max_tokens: int = 8192,
+        system_prompt: Optional[str] = None,
+    ) -> LLMResponse:
+        """Generate a response from a single prompt string.
+
+        Convenience wrapper used by ClaimChallenger, ArchitectureGenerator,
+        ComparisonSynthesizer, and ResearchExporter.
+        """
+        messages = [{"role": "user", "content": prompt}]
+        return self.chat_with_routing(
+            messages=messages,
+            task_type=task_type,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            system_prompt=system_prompt,
+        )
+
     def simple_query(
         self,
         query: str,
@@ -684,6 +753,7 @@ class LLMClient:
             "completion_tokens": self.total_completion_tokens,
             "estimated_cost_usd": self.total_cost,
             "model_usage_breakdown": dict(self.model_usage_breakdown),
+            "model_call_count": dict(self.model_call_count),
         }
 
 

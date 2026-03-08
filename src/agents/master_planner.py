@@ -36,6 +36,67 @@ def load_prompt(prompt_name: str) -> str:
         return f"System prompt not found: {prompt_path}"
 
 
+# ---------------------------------------------------------------------------
+# Output Control Layer — Synthesis Prompt Modifiers (Part 2)
+# ---------------------------------------------------------------------------
+
+_MODE_PROMPTS = {
+    "quick": (
+        "OUTPUT MODE: Quick Answer\n"
+        "- Produce a concise 2–4 paragraph executive summary.\n"
+        "- Lead with a one-sentence bottom-line answer.\n"
+        "- Use bullet points for supporting evidence.\n"
+        "- Skip deep methodology/limitations unless critical.\n"
+        "- Aim for ≤800 words."
+    ),
+    "deep": (
+        "OUTPUT MODE: Deep Research\n"
+        "- Produce a thorough, multi-section report with H2/H3 headings.\n"
+        "- Include detailed analysis, methodology, and data.\n"
+        "- Discuss limitations, alternative viewpoints, and open questions.\n"
+        "- Cite every claim with its source and reliability score.\n"
+        "- No word limit — completeness over brevity."
+    ),
+    "technical": (
+        "OUTPUT MODE: Technical Breakdown\n"
+        "- Structure the report with numbered sections and subsections.\n"
+        "- Include code snippets, architecture diagrams (Mermaid), or formulas where relevant.\n"
+        "- Use precise technical terminology; avoid over-simplification.\n"
+        "- Provide implementation notes, trade-off tables, and benchmarks if available.\n"
+        "- Include a 'TL;DR' section at the top and a 'Next Steps' section at the bottom."
+    ),
+}
+
+_AUDIENCE_HINTS = {
+    "myself": "The reader is the researcher themselves — no need for extra background.",
+    "team": "The reader is a technical team — use shared jargon but explain external concepts.",
+    "executive": "The reader is a non-technical executive — lead with business impact; minimize jargon.",
+    "client": "The reader is an external client — professional tone, clear structure, actionable takeaways.",
+    "academic": "The reader is academic — use formal language, cite rigorously, and discuss methodology.",
+}
+
+_EXPERTISE_HINTS = {
+    "beginner": "Assume the reader has little prior knowledge. Define specialised terms on first use.",
+    "intermediate": "Assume the reader has reasonable domain familiarity. Brief inline definitions are sufficient.",
+    "expert": "Assume deep domain expertise. Skip introductory explanations; focus on novel insights and nuance.",
+}
+
+
+def _get_synthesis_prompt_modifier(
+    output_mode: str = "deep",
+    audience: str = "myself",
+    expertise_level: str = "intermediate",
+) -> str:
+    """Build the prompt modifier injected into the synthesis prompt."""
+    parts = []
+    parts.append(_MODE_PROMPTS.get(output_mode, _MODE_PROMPTS["deep"]))
+    aud = _AUDIENCE_HINTS.get(audience, _AUDIENCE_HINTS["myself"])
+    parts.append(f"AUDIENCE: {audience.capitalize()} — {aud}")
+    exp = _EXPERTISE_HINTS.get(expertise_level, _EXPERTISE_HINTS["intermediate"])
+    parts.append(f"EXPERTISE LEVEL: {expertise_level.capitalize()} — {exp}")
+    return "\n\n".join(parts)
+
+
 class MasterPlannerAgent(BaseAgent):
     """
     Master Planning Agent - Orchestrates the entire research process.
@@ -113,6 +174,7 @@ Generate 3-5 sub-queries that together comprehensively answer the main query.
         
         response = self.llm.chat(
             messages=[{"role": "user", "content": decomposition_prompt}],
+            model="fast",
             system_prompt=self.system_prompt,
             temperature=0.3,  # Lower temperature for structured output
         )
@@ -153,6 +215,9 @@ Generate 3-5 sub-queries that together comprehensively answer the main query.
         query: str,
         findings: List[Dict[str, Any]],
         format_type: str = "markdown",
+        output_mode: str = "deep",
+        audience: str = "myself",
+        expertise_level: str = "intermediate",
     ) -> str:
         """
         Synthesize findings from multiple agents into a coherent report.
@@ -161,13 +226,16 @@ Generate 3-5 sub-queries that together comprehensively answer the main query.
             query: The original research query
             findings: List of findings from search agents
             format_type: Output format (markdown, json, plain)
+            output_mode: quick | deep | technical — controls report structure
+            audience: Who the report is for
+            expertise_level: beginner | intermediate | expert
             
         Returns:
             Synthesized report string
         """
         findings_text = ""
         total_length = 0
-        MAX_CONTEXT = 30000 # Safe limit for Gemma 3 (~8k tokens)
+        MAX_CONTEXT = 30000 # Safe limit for context windowing (~8k tokens)
 
         for i, finding in enumerate(findings, 1):
             if total_length > MAX_CONTEXT:
@@ -199,10 +267,19 @@ ORIGINAL QUERY: {query}
 FINDINGS:
 {findings_text}
 
+{_get_synthesis_prompt_modifier(output_mode, audience, expertise_level)}
+
+CITATION RULES (MANDATORY):
+- Use inline numeric citations like [1], [2], [3] etc. throughout the report.
+- Each number corresponds to the Source number above (Source 1 → [1], Source 2 → [2], etc.).
+- Every factual claim MUST have at least one citation.
+- Group multiple citations when appropriate: [1][3] or [1, 3].
+- At the end of the report, include a ## References section listing each source by number.
+
 Create a well-structured {format_type} report that:
 1. Directly answers the main query
 2. Synthesizes information from multiple sources
-3. Cites sources clearly with reliability indicators
+3. Uses [N] inline citations for EVERY claim (N = Source number)
 4. Highlights any gaps or limitations in the research
 5. Provides a confidence assessment
 
@@ -223,8 +300,23 @@ STRICT OUTPUT RULES:
             max_tokens=8192,
         )
         
-        return response.content
+        return self._normalize_citations(response.content)
     
+    @staticmethod
+    def _normalize_citations(text: str) -> str:
+        """Normalize full-width bracket citations to ASCII brackets.
+
+        LLMs (especially Cerebras) sometimes emit \u3010N\u3011 instead of [N].
+        This converts ALL full-width bracket variants so the frontend regex
+        can always match them.
+        """
+        import re
+        # \u3010 = \u3010  \u3011 = \u3011  (full-width white brackets)
+        # \uff3b = \uff3b  \uff3d = \uff3d  (full-width square brackets)
+        text = re.sub(r'[\u3010\uff3b]\s*(\d+(?:\s*,\s*\d+)*)\s*[\u3011\uff3d]',
+                      lambda m: '[' + m.group(1) + ']', text)
+        return text
+
     # V2: Enhanced synthesis methods
     
     def cluster_claims(
@@ -273,6 +365,7 @@ Return JSON:
         try:
             response = self.llm.chat(
                 messages=[{"role": "user", "content": prompt}],
+                model="fast",
                 temperature=0.2,
                 max_tokens=1000,
             )
@@ -452,6 +545,7 @@ Only include actual gaps. If the research is comprehensive, respond with an empt
         
         response = self.llm.chat(
             messages=[{"role": "user", "content": gap_prompt}],
+            model="fast",
             system_prompt=self.system_prompt,
             temperature=0.3,
         )

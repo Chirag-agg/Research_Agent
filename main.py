@@ -117,6 +117,9 @@ class DeepResearchOrchestratorV2:
             memory_api=self.memory_api,
             max_workers=5,
         )
+        
+        # Session reference for live phase updates
+        self._session_ref = None
     
     def _init_agents(self):
         """Initialize all agents."""
@@ -171,6 +174,11 @@ class DeepResearchOrchestratorV2:
         """Log message if verbose mode is enabled."""
         if self.verbose:
             print(f"[V2 Orchestrator] {message}")
+
+    def _propagate_phases(self, phases):
+        """Push phase data to the live session reference."""
+        if self._session_ref is not None:
+            self._session_ref["phases"] = [dict(p) for p in phases]
 
     def _compute_task_graph_stats(self, task_graph: TaskGraph) -> Dict[str, int]:
         """Compute total nodes and max dependency depth for a task graph."""
@@ -229,6 +237,16 @@ class DeepResearchOrchestratorV2:
         start_time = time.time()
         usage_before = self.llm_client.get_usage_stats()
 
+        # ── Global timeout per mode (seconds) ───────────────────────
+        GLOBAL_TIMEOUTS = {"quick": 120, "deep": 300, "technical": 480}
+        output_mode = prefs.get("output_mode", mode)
+        global_timeout = GLOBAL_TIMEOUTS.get(output_mode, GLOBAL_TIMEOUTS.get(mode, 300))
+        # For continuation queries (have prior context), halve the timeout
+        if previous_context:
+            global_timeout = min(global_timeout, 180)
+        self.log(f"Global timeout: {global_timeout}s (output_mode={output_mode})")
+
+        _orig_tiers = None
         # Configure time and retrieval defaults per mode
         if quick_mode:
             prefs.setdefault("max_time_ms", 60000)
@@ -239,7 +257,7 @@ class DeepResearchOrchestratorV2:
             fast_model = (
                 self.llm_client.MODELS.get("fast")
                 or self.llm_client.MODELS.get("default")
-                or "gemma-3-27b-it"
+                or "gpt-oss-120b"
             )
             _orig_tiers = {k: list(v) for k, v in self.llm_client.MODEL_TIERS.items()}
             self.llm_client.MODEL_TIERS = {
@@ -248,11 +266,56 @@ class DeepResearchOrchestratorV2:
                 "large": [fast_model],
             }
         else:
-            prefs.setdefault("max_time_ms", 480000)
-            prefs.setdefault("max_iterations", 3)
-            prefs.setdefault("min_sources", 6)
-            prefs.setdefault("top_k", 8)
+            prefs.setdefault("max_time_ms", 240000)   # 4 min wall-clock
+            prefs.setdefault("max_iterations", 1)
+            prefs.setdefault("min_sources", 5)
+            prefs.setdefault("top_k", 5)
         
+        try:
+            # Wrap the entire pipeline in a global timeout
+            result = await asyncio.wait_for(
+                self._run_research_pipeline(
+                    query=query,
+                    prefs=prefs,
+                    mode=mode,
+                    quick_mode=quick_mode,
+                    session_id=session_id,
+                    previous_context=previous_context,
+                    start_time=start_time,
+                    usage_before=usage_before,
+                ),
+                timeout=global_timeout,
+            )
+            return result
+
+        except asyncio.TimeoutError:
+            elapsed = time.time() - start_time
+            self.log(f"⚠️ Research timed out after {elapsed:.0f}s (limit: {global_timeout}s)")
+            return self._error_result(
+                query,
+                f"Research timed out after {elapsed:.0f}s. Try 'quick' mode for faster results.",
+            )
+        except Exception as e:
+            self.log(f"Research failed: {e}")
+            return self._error_result(query, str(e))
+        finally:
+            if quick_mode and _orig_tiers is not None:
+                # Restore original model tiers if we overrode them for quick mode
+                self.llm_client.MODEL_TIERS = _orig_tiers
+
+    async def _run_research_pipeline(
+        self,
+        query: str,
+        prefs: Dict[str, Any],
+        mode: str,
+        quick_mode: bool,
+        session_id: Optional[str],
+        previous_context: Optional[Dict[str, Any]],
+        start_time: float,
+        usage_before: Dict[str, Any],
+    ) -> ResearchResultV2:
+        """Inner pipeline extracted for global timeout wrapping."""
+
         try:
             # Create session
             session = None
@@ -287,6 +350,15 @@ class DeepResearchOrchestratorV2:
                     except Exception as e:
                         self.log(f"Failed to load prior task graph: {e}")
 
+            # Initialize phases for transparency layer
+            from src.planning.executor import init_phases
+            phases = init_phases()
+
+            # Planning phase
+            phases[0]["status"] = "active"
+            phases[0]["started_at"] = time.time()
+            self._propagate_phases(phases)
+
             # Generate task graph using hierarchical planner, optionally conditioned on prior context
             self.log("Generating task graph...")
             task_graph = prior_task_graph or self.hierarchical_planner.hierarchical_plan(
@@ -297,6 +369,13 @@ class DeepResearchOrchestratorV2:
                 previous_messages=prior_messages,
             )
             self.log(f"Task graph created with {len(task_graph.nodes)} nodes")
+
+            # Complete planning phase
+            phases[0]["status"] = "complete"
+            phases[0]["completed_at"] = time.time()
+            phases[0]["elapsed_seconds"] = round(phases[0]["completed_at"] - phases[0]["started_at"], 1)
+            phases[0]["log_entries"].append(f"Created task graph with {len(task_graph.nodes)} nodes")
+            self._propagate_phases(phases)
             
             # Execute task graph with prior context injected so follow-ups refine
             self.log("Executing task graph...")
@@ -309,9 +388,19 @@ class DeepResearchOrchestratorV2:
                     "previous_summary": prior_summary,
                     "previous_messages": prior_messages,
                     "previous_evidence_graph": previous_context.get("evidence_graph") if previous_context else None,
+                    "phases": phases,
                 },
+                on_progress=lambda ctx: self._propagate_phases(ctx.get("phases", [])),
             )
+            phases = context.get("phases", phases)
             self.log(f"Execution complete: {context.get('execution_stats', {})}")
+
+            # Mark phases that were never activated as "skipped"
+            for p in phases:
+                if p["status"] == "pending" and p["id"] not in ("synthesis",):
+                    p["status"] = "skipped"
+                    p["log_entries"].append("No tasks for this phase")
+            self._propagate_phases(phases)
             
             # Check if replanning is needed (skip in quick mode)
             reflexion_result = context.get("reflexion_result")
@@ -346,9 +435,25 @@ class DeepResearchOrchestratorV2:
                     self.log("No validated findings found, falling back to raw findings")
                 sources = context.get("findings", [])
             
+            # Synthesis phase
+            synth_phase = next((p for p in phases if p["id"] == "synthesis"), None)
+            if synth_phase and synth_phase["status"] == "pending":
+                synth_phase["status"] = "active"
+                synth_phase["started_at"] = time.time()
+                self._propagate_phases(phases)
+
             # Generate final report
             self.log("Synthesizing report...")
-            report = await self._synthesize_report(query, claims, sources)
+            report = await self._synthesize_report(query, claims, sources, prefs)
+
+            if synth_phase and synth_phase["status"] == "active":
+                synth_phase["status"] = "complete"
+                synth_phase["completed_at"] = time.time()
+                if synth_phase["started_at"]:
+                    synth_phase["elapsed_seconds"] = round(
+                        synth_phase["completed_at"] - synth_phase["started_at"], 1
+                    )
+                self._propagate_phases(phases)
             
             # Store memories if enabled
             if self.memory_api and session:
@@ -372,6 +477,12 @@ class DeepResearchOrchestratorV2:
                 provider: model_usage_after.get(provider, 0) - model_usage_before.get(provider, 0)
                 for provider in model_usage_after
             }
+            call_count_before = usage_before.get("model_call_count", {})
+            call_count_after = usage_after.get("model_call_count", {})
+            model_call_count = {
+                provider: call_count_after.get(provider, 0) - call_count_before.get(provider, 0)
+                for provider in call_count_after
+            }
             task_graph_stats = self._compute_task_graph_stats(task_graph)
 
             result = ResearchResultV2(
@@ -389,12 +500,13 @@ class DeepResearchOrchestratorV2:
                         "prompt_tokens": prompt_tokens,
                         "completion_tokens": completion_tokens,
                         "cost_estimate": estimated_cost,
-                        "models_used": model_usage_breakdown,
+                        "models_used": model_call_count,
                         "task_graph": task_graph_stats,
                     },
                     "reflexion": {
                         "triggered": reflexion_triggered,
                     },
+                    "phases": phases,
                 },
                 iterations=task_graph.current_iteration,
                 task_graph=task_graph.to_dict(),
@@ -405,12 +517,8 @@ class DeepResearchOrchestratorV2:
             return result
             
         except Exception as e:
-            self.log(f"Research failed: {e}")
+            self.log(f"Pipeline error: {e}")
             return self._error_result(query, str(e))
-        finally:
-            if quick_mode:
-                # Restore original model tiers if we overrode them for quick mode
-                self.llm_client.MODEL_TIERS = _orig_tiers
     
     def research(
         self,
@@ -431,11 +539,31 @@ class DeepResearchOrchestratorV2:
         return asyncio.run(self.research_async(query, preferences, previous_context=previous_context))
     
     async def _build_evidence_graph(self, context: Dict[str, Any]) -> None:
-        """Build evidence graph from context."""
+        """Build evidence graph from context.
+
+        Sources get their graph-level IDs assigned here.  Claims produced
+        by the extractor carry ``source_url`` but **not** ``source_id``
+        because IDs don't exist yet at extraction time.  We therefore
+        build a URL→ID mapping and resolve claim→source links via URL
+        matching so evidence edges (supports / mentions) are created.
+
+        If the claim extractor returned no claims (e.g. LLM rate-limits),
+        we fall back to ``key_claims`` stored inside each validated
+        finding's ``validation`` dict by the SourceValidatorAgent.
+        """
+        # Reset the graph so stale edges from earlier pipeline steps
+        # (e.g. source_validator running before IDs exist) are cleared.
+        self.evidence_graph = EvidenceGraph()
+
         sources = context.get("validated_findings", [])
+        if not sources:
+            # Fallback to raw findings (quick mode or validation skipped)
+            sources = context.get("findings", [])
         claims = context.get("claims", [])
-        
-        # Add sources to graph
+
+        # ── 1. Add sources & build URL → source_id map ─────────────────
+        url_to_source_id: Dict[str, str] = {}
+        source_id_to_data: Dict[str, Dict] = {}
         for source_data in sources:
             source = Source(
                 url=source_data.get("url", source_data.get("source", "")),
@@ -445,8 +573,18 @@ class DeepResearchOrchestratorV2:
             )
             self.evidence_graph.add_source(source)
             source_data["id"] = source.id
-        
-        # Add claims and edges
+            url = source_data.get("url", source_data.get("source", ""))
+            if url:
+                url_to_source_id[url] = source.id
+            source_id_to_data[source.id] = source_data
+
+        # ── 2. Add claims & link to sources via URL matching ───────────
+        #       Primary source: claim extractor output
+        #       Fallback: key_claims from source validation results
+        if not claims:
+            self.log("No claims from extractor – using validation key_claims as fallback")
+            claims = self._claims_from_validation(sources)
+
         for claim_data in claims:
             claim_payload = {
                 "text": claim_data.get("claim", claim_data.get("text", "")),
@@ -456,29 +594,71 @@ class DeepResearchOrchestratorV2:
             }
             claim = Claim.from_dict(claim_payload)
             self.evidence_graph.add_claim(claim)
-            
-            # Create edge to source
-            source_id = claim_data.get("source_id")
+
+            # Resolve source_id: try direct ID first, then URL matching
+            source_id = claim_data.get("source_id") or ""
+            if not source_id:
+                source_url = claim_data.get("source_url", "")
+                source_id = url_to_source_id.get(source_url, "")
+
             if source_id:
-                relation = (
-                    EvidenceRelation.SUPPORTS
-                    if claim_data.get("confidence", 0.5) > 0.6
-                    else EvidenceRelation.MENTIONS
-                )
+                # Only mark SUPPORTS when the source was *actually* validated
+                # by the SourceValidatorAgent and proved reliable.  In quick
+                # mode (no validation step) every edge stays MENTIONS so the
+                # trust-panel honestly shows 0 verified claims.
+                src_data = source_id_to_data.get(source_id, {})
+                was_validated = bool(src_data.get("validation"))
+                reliability = src_data.get("reliability_score", 0.5)
+                claim_conf = claim_data.get("confidence", 0.5)
+
+                if was_validated and reliability >= 0.7:
+                    relation = EvidenceRelation.SUPPORTS
+                    strength = round(claim_conf * reliability, 3)
+                else:
+                    relation = EvidenceRelation.MENTIONS
+                    strength = round(claim_conf * 0.4, 3)
+
                 self.evidence_graph.add_evidence(
                     claim_id=claim.id,
                     source_id=source_id,
                     relation=relation,
-                    strength=claim_data.get("confidence", 0.5),
+                    strength=strength,
                 )
+
+    @staticmethod
+    def _claims_from_validation(
+        sources: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Build a claims list from validation ``key_claims`` stored in each finding.
+
+        This is the fallback when the dedicated claim-extractor task returned
+        no claims (e.g. all LLM calls hit rate-limits).
+        """
+        claims: List[Dict[str, Any]] = []
+        for src in sources:
+            val = src.get("validation", {})
+            source_url = src.get("url", src.get("source", ""))
+            reliability = val.get("reliability_score", src.get("reliability_score", 0.5))
+            for claim_text in val.get("key_claims", []):
+                claims.append({
+                    "claim": claim_text,
+                    "text": claim_text,
+                    "confidence": reliability,
+                    "source_url": source_url,
+                    "source_id": src.get("id", ""),
+                    "supporting_text": "",
+                })
+        return claims
     
     async def _synthesize_report(
         self,
         query: str,
         claims: List[Dict[str, Any]],
         sources: List[Dict[str, Any]],
+        preferences: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Generate the final research report."""
+        prefs = preferences or {}
         # Get claim provenance from evidence graph
         claims_with_evidence = []
         for claim_data in claims:
@@ -488,11 +668,14 @@ class DeepResearchOrchestratorV2:
             else:
                 claims_with_evidence.append(claim_data)
         
-        # Use master planner for synthesis
+        # Use master planner for synthesis with output control
         result = self.master_planner.synthesize_findings(
             query=query,
             findings=sources,
             format_type="markdown",
+            output_mode=prefs.get("output_mode", "deep"),
+            audience=prefs.get("audience", "myself"),
+            expertise_level=prefs.get("expertise_level", "intermediate"),
         )
         
         # Add evidence section
@@ -528,13 +711,24 @@ class DeepResearchOrchestratorV2:
         return "\n".join(lines)
     
     def _format_source(self, source: Dict[str, Any]) -> Dict[str, Any]:
-        """Format source for output."""
+        """Format source for output, including validation metadata for reasoning."""
+        validation = source.get("validation") or {}
         return {
             "url": source.get("url", source.get("source", "")),
             "title": source.get("title", ""),
             "content": source.get("content", source.get("text", ""))[:500],
-            "reliability_score": source.get("reliability_score", 0.5),
+            "reliability_score": source.get("reliability_score") or 0.5,
             "id": source.get("id", ""),
+            # Validation metadata for source reasoning
+            "source_credibility": validation.get("source_credibility", "medium"),
+            "content_veracity": validation.get("content_veracity", "uncertain"),
+            "recommendation": validation.get("recommendation", "verify"),
+            "validation_notes": validation.get("validation_notes", ""),
+            "potential_issues": validation.get("potential_issues", []),
+            "key_claims_count": len(validation.get("key_claims", [])),
+            "supported_claims_count": len(validation.get("supported_claims", [])),
+            "unsupported_claims_count": len(validation.get("unsupported_claims", [])),
+            "search_score": source.get("score"),
         }
     
     def _error_result(self, query: str, error: str) -> ResearchResultV2:
