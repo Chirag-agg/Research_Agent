@@ -91,6 +91,7 @@ class LLMClient:
         self.provider = None
         self.client = None
         self.model_usage_breakdown: Dict[str, int] = {}
+        self.model_call_count: Dict[str, int] = {}
         
         # V2: Budget tracking per task
         self._task_budgets: Dict[str, int] = {}  # task_id -> remaining_budget_ms
@@ -481,6 +482,7 @@ class LLMClient:
 
         provider = self.provider or "unknown"
         self.model_usage_breakdown[provider] = self.model_usage_breakdown.get(provider, 0) + total_tokens
+        self.model_call_count[provider] = self.model_call_count.get(provider, 0) + 1
 
     async def _cerebras_call(self, messages: List[Dict[str, Any]], model: str, temperature: float = 0.7, max_tokens: int = 8192) -> Tuple[str, Dict[str, int], str]:
         """Async Cerebras call using httpx; returns content, usage, finish_reason."""
@@ -751,6 +753,7 @@ class LLMClient:
             "completion_tokens": self.total_completion_tokens,
             "estimated_cost_usd": self.total_cost,
             "model_usage_breakdown": dict(self.model_usage_breakdown),
+            "model_call_count": dict(self.model_call_count),
         }
 
 

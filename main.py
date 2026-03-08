@@ -477,6 +477,12 @@ class DeepResearchOrchestratorV2:
                 provider: model_usage_after.get(provider, 0) - model_usage_before.get(provider, 0)
                 for provider in model_usage_after
             }
+            call_count_before = usage_before.get("model_call_count", {})
+            call_count_after = usage_after.get("model_call_count", {})
+            model_call_count = {
+                provider: call_count_after.get(provider, 0) - call_count_before.get(provider, 0)
+                for provider in call_count_after
+            }
             task_graph_stats = self._compute_task_graph_stats(task_graph)
 
             result = ResearchResultV2(
@@ -494,7 +500,7 @@ class DeepResearchOrchestratorV2:
                         "prompt_tokens": prompt_tokens,
                         "completion_tokens": completion_tokens,
                         "cost_estimate": estimated_cost,
-                        "models_used": model_usage_breakdown,
+                        "models_used": model_call_count,
                         "task_graph": task_graph_stats,
                     },
                     "reflexion": {
@@ -705,13 +711,24 @@ class DeepResearchOrchestratorV2:
         return "\n".join(lines)
     
     def _format_source(self, source: Dict[str, Any]) -> Dict[str, Any]:
-        """Format source for output."""
+        """Format source for output, including validation metadata for reasoning."""
+        validation = source.get("validation") or {}
         return {
             "url": source.get("url", source.get("source", "")),
             "title": source.get("title", ""),
             "content": source.get("content", source.get("text", ""))[:500],
-            "reliability_score": source.get("reliability_score", 0.5),
+            "reliability_score": source.get("reliability_score") or 0.5,
             "id": source.get("id", ""),
+            # Validation metadata for source reasoning
+            "source_credibility": validation.get("source_credibility", "medium"),
+            "content_veracity": validation.get("content_veracity", "uncertain"),
+            "recommendation": validation.get("recommendation", "verify"),
+            "validation_notes": validation.get("validation_notes", ""),
+            "potential_issues": validation.get("potential_issues", []),
+            "key_claims_count": len(validation.get("key_claims", [])),
+            "supported_claims_count": len(validation.get("supported_claims", [])),
+            "unsupported_claims_count": len(validation.get("unsupported_claims", [])),
+            "search_score": source.get("score"),
         }
     
     def _error_result(self, query: str, error: str) -> ResearchResultV2:
