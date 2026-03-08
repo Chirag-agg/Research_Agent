@@ -1,7 +1,7 @@
 "use client"
 
-import React from "react"
-import { CheckCircle2, AlertTriangle } from "lucide-react"
+import React, { useState } from "react"
+import { CheckCircle2, AlertTriangle, Info } from "lucide-react"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { TrustMetrics, TrustPanelProps } from "@/types/research"
 
@@ -53,11 +53,30 @@ function MetricCard({
       tabIndex={clickable ? 0 : undefined}
       onClick={onClick}
       onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") onClick?.() } : undefined}
-      className={`bg-black/50 border border-white/10 rounded-xl p-4 min-w-[160px] flex-1 transition-colors hover:border-white/30 ${
-        clickable ? "cursor-pointer" : ""
-      }`}
+      className={`bg-black/50 border border-white/10 rounded-xl p-4 min-w-[160px] flex-1 transition-colors hover:border-white/30 ${clickable ? "cursor-pointer" : ""
+        }`}
     >
       {children}
+    </div>
+  )
+}
+
+// ── Confidence Breakdown Mini Bar ────────────────────────────────────────────
+
+function BreakdownRow({ label, value, weight }: { label: string; value: number; weight: number }) {
+  const pct = Math.round(value * 100)
+  const isNegative = weight < 0
+  const color = isNegative
+    ? (value > 0.3 ? "bg-rose-500" : "bg-rose-500/50")
+    : (value >= 0.7 ? "bg-emerald-500" : value >= 0.4 ? "bg-amber-500" : "bg-rose-500/70")
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-[9px] text-zinc-400 w-[90px] truncate">{label}</span>
+      <div className="flex-1 h-1 rounded-full bg-white/10 overflow-hidden">
+        <div className={`h-full rounded-full ${color}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+      </div>
+      <span className="text-[9px] text-zinc-500 font-mono w-7 text-right">{value.toFixed(2)}</span>
+      <span className="text-[8px] text-zinc-600 w-7 text-right">{isNegative ? "×−0.1" : `×${weight}`}</span>
     </div>
   )
 }
@@ -65,9 +84,12 @@ function MetricCard({
 // ── Main component ───────────────────────────────────────────────────────────
 
 export function TrustPanel({ metrics, onContradictionClick }: TrustPanelProps) {
+  const [showBreakdown, setShowBreakdown] = useState(false)
   const confidence = confidenceBadge(metrics.confidence_score)
   const verification = verificationBadge(metrics.methodology_score)
   const bias = biasRiskBadge(metrics.bias_risk)
+  const breakdown = metrics.confidence_breakdown
+  const weights = metrics.confidence_weights
 
   const verifiedPct =
     metrics.claims_total > 0 ? (metrics.claims_verified / metrics.claims_total) * 100 : 0
@@ -115,18 +137,43 @@ export function TrustPanel({ metrics, onContradictionClick }: TrustPanelProps) {
         </p>
       </MetricCard>
 
-      {/* Card 4 — Claim Confidence */}
-      <MetricCard>
-        <p className="text-[28px] font-bold text-amber-400 leading-none">
-          {metrics.confidence_score.toFixed(2)}
-        </p>
+      {/* Card 4 — Dynamic Confidence Score */}
+      <MetricCard clickable={!!breakdown} onClick={() => breakdown && setShowBreakdown(!showBreakdown)}>
+        <div className="flex items-center gap-2">
+          <p className="text-[28px] font-bold text-amber-400 leading-none">
+            {metrics.confidence_score.toFixed(2)}
+          </p>
+          {breakdown && (
+            <span className="inline-flex items-center gap-0.5 text-[8px] font-semibold px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-400 ml-auto">
+              <Info className="h-2.5 w-2.5" />
+              Dynamic
+            </span>
+          )}
+        </div>
         <span className={`inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${confidence.bg} ${confidence.text}`}>
           {confidence.label}
         </span>
-        <p className="text-xs text-zinc-300 mt-1.5">Claim Confidence</p>
-        <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight">
-          Average confidence across all claims based on how well sources support them (0-1 scale)
-        </p>
+        <p className="text-xs text-zinc-300 mt-1.5">Confidence Score</p>
+        {!showBreakdown && (
+          <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight">
+            {breakdown ? "Click to see how this was calculated" : "Weighted confidence across all claims (0-1 scale)"}
+          </p>
+        )}
+
+        {/* Expanded breakdown */}
+        {showBreakdown && breakdown && (
+          <div className="mt-2 space-y-1.5 animate-in slide-in-from-top-2 duration-200">
+            <p className="text-[9px] text-zinc-500 font-medium">Calculated from:</p>
+            <BreakdownRow label="Claim Support" value={breakdown.avg_claim_support} weight={weights?.avg_claim_support ?? 0.4} />
+            <BreakdownRow label="Source Diversity" value={breakdown.source_diversity} weight={weights?.source_diversity ?? 0.2} />
+            <BreakdownRow label="Credibility" value={breakdown.source_credibility} weight={weights?.source_credibility ?? 0.2} />
+            <BreakdownRow label="Contradictions" value={breakdown.contradiction_rate} weight={weights?.contradiction_penalty ?? -0.1} />
+            <BreakdownRow label="Claim Coverage" value={breakdown.claim_coverage} weight={weights?.claim_coverage ?? 0.3} />
+            {metrics.confidence_formula && (
+              <p className="text-[8px] text-zinc-600 mt-1 leading-snug break-all">{metrics.confidence_formula}</p>
+            )}
+          </div>
+        )}
       </MetricCard>
 
       {/* Card 5 — Verification Score */}
