@@ -257,7 +257,7 @@ class DeepResearchOrchestratorV2:
             fast_model = (
                 self.llm_client.MODELS.get("fast")
                 or self.llm_client.MODELS.get("default")
-                or "gpt-oss-120b"
+                or "llama3.1-8b"
             )
             _orig_tiers = {k: list(v) for k, v in self.llm_client.MODEL_TIERS.items()}
             self.llm_client.MODEL_TIERS = {
